@@ -2,9 +2,13 @@ node_modules
 dist
 dist-server
 .env
+.env.*
+!.env.example
 prisma/*.db
 prisma/*.db-journal
 *.log
 storage/
 public/uploads/
 *.tsbuildinfo
+coverage/
+logs/
