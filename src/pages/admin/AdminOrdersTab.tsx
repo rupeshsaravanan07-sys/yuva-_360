@@ -1,0 +1,302 @@
+import React, { useState } from 'react';
+import { Search, Eye, X, FileDown } from 'lucide-react';
+import { formatINR } from '../../utils/format';
+import { downloadAuthenticatedPdf } from '../../utils/downloadPdf';
+
+export interface AdminOrder {
+  id: string;
+  orderNumber: string;
+  status: string;
+  paymentMethod: string;
+  paymentStatus: string;
+  totalAmount: number;
+  deliveryCharge: number;
+  subtotal: number;
+  deliveryPincode: string;
+  shippingAddressJson: string;
+  createdAt: string;
+  user: { id: string; fullName: string; email: string | null; phone: string | null };
+  items: Array<{ id: string; productName: string; variantLabel: string | null; quantity: number; lineTotal: number }>;
+  invoice: { invoiceNumber: string } | null;
+}
+
+interface AdminOrdersTabProps {
+  orders: AdminOrder[];
+  onRefresh: () => Promise<void>;
+}
+
+const TRANSITIONS: Record<string, string[]> = {
+  ORDER_PLACED: ['CONFIRMED', 'CANCELLED'],
+  CONFIRMED: ['PROCESSING', 'CANCELLED'],
+  PROCESSING: ['PACKED', 'CANCELLED'],
+  PACKED: ['OUT_FOR_DELIVERY', 'CANCELLED'],
+  OUT_FOR_DELIVERY: ['DELIVERED', 'RETURN_REQUESTED'],
+  DELIVERED: ['RETURN_REQUESTED'],
+  RETURN_REQUESTED: ['RETURNED', 'REFUND_INITIATED', 'EXCHANGE_PROCESSING'],
+  RETURNED: ['REFUND_INITIATED', 'EXCHANGE_PROCESSING'],
+  REFUND_INITIATED: ['REFUNDED'],
+};
+
+export const AdminOrdersTab: React.FC<AdminOrdersTabProps> = ({
+  orders,
+  onRefresh,
+}) => {
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [methodFilter, setMethodFilter] = useState('ALL');
+  const [selected, setSelected] = useState<AdminOrder | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const filtered = orders.filter((o) => {
+    if (statusFilter !== 'ALL' && o.status !== statusFilter) return false;
+    if (methodFilter !== 'ALL' && o.paymentMethod !== methodFilter) return false;
+    if (search.trim()) {
+      const q = search.trim().toLowerCase();
+      if (
+        !o.orderNumber.toLowerCase().includes(q) &&
+        !o.user.fullName.toLowerCase().includes(q) &&
+        !(o.user.email || '').toLowerCase().includes(q) &&
+        !(o.user.phone || '').includes(q)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const handleStatusChange = async (orderId: string, nextStatus: string) => {
+    setError(null);
+    const res = await fetch(`/api/admin/orders/${orderId}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ status: nextStatus }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setError(data.error || 'Status update rejected.');
+      return;
+    }
+    setSelected(null);
+    await onRefresh();
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-white">Order Management ({filtered.length})</h2>
+          <p className="text-xs text-zinc-400">
+            Search orders and manage order status transitions.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Order ID or customer..."
+              className="rounded-xl border border-white/15 bg-[#0e1017] py-2 pr-3 pl-8 text-xs text-white outline-none focus:border-[#C8FF00]"
+            />
+          </div>
+          <select
+            value={methodFilter}
+            onChange={(e) => setMethodFilter(e.target.value)}
+            className="rounded-xl border border-white/15 bg-[#0e1017] px-3 py-2 text-xs text-white"
+          >
+            <option value="ALL">All Payments</option>
+            <option value="RAZORPAY">Razorpay</option>
+            <option value="COD">COD</option>
+          </select>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="rounded-xl border border-white/15 bg-[#0e1017] px-3 py-2 text-xs text-white"
+          >
+            <option value="ALL">All Statuses</option>
+            {[
+              'ORDER_PLACED',
+              'CONFIRMED',
+              'PROCESSING',
+              'PACKED',
+              'OUT_FOR_DELIVERY',
+              'DELIVERED',
+              'CANCELLED',
+              'RETURN_REQUESTED',
+            ].map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {error && <p className="rounded-xl bg-red-500/15 p-3 text-xs text-red-300">{error}</p>}
+
+      <div className="overflow-x-auto rounded-2xl border border-white/10 bg-[#0e1017]">
+        <table className="w-full text-left text-xs">
+          <thead className="border-b border-white/10 bg-black/40 text-zinc-400 uppercase">
+            <tr>
+              <th className="px-4 py-3">Order ID</th>
+              <th className="px-4 py-3">Customer</th>
+              <th className="px-4 py-3">Payment</th>
+              <th className="px-4 py-3">Status</th>
+              <th className="px-4 py-3 text-right">Total</th>
+              <th className="px-4 py-3 text-right">Manage</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-white/10">
+            {filtered.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="px-4 py-10 text-center text-zinc-400">
+                  No orders found matching these filters.
+                </td>
+              </tr>
+            ) : (
+              filtered.map((ord) => (
+                <tr key={ord.id} className="hover:bg-white/[0.02]">
+                  <td className="px-4 py-3 font-mono font-semibold text-[#C8FF00]">
+                    {ord.orderNumber}
+                  </td>
+                  <td className="px-4 py-3">
+                    <div className="font-medium text-white">{ord.user.fullName}</div>
+                    <div className="text-[11px] text-zinc-500">PIN {ord.deliveryPincode}</div>
+                  </td>
+                  <td className="px-4 py-3 text-zinc-300">
+                    {ord.paymentMethod} · <span className="text-zinc-400">{ord.paymentStatus}</span>
+                  </td>
+                  <td className="px-4 py-3">
+                    <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[10px] font-semibold text-white">
+                      {ord.status}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 text-right font-bold tabular-nums text-white">
+                    {formatINR(ord.totalAmount)}
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    <button
+                      type="button"
+                      onClick={() => setSelected(ord)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2.5 py-1.5 text-xs text-zinc-200 hover:border-[#C8FF00]"
+                    >
+                      <Eye className="h-3.5 w-3.5" /> Open
+                    </button>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {selected && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          onClick={() => setSelected(null)}
+        >
+          <div
+            className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-white/15 bg-[#10121a] p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div>
+                <span className="font-mono text-xs text-[#C8FF00]">{selected.orderNumber}</span>
+                <h3 className="text-lg font-bold text-white">
+                  {selected.user.fullName} ({selected.user.email || selected.user.phone})
+                </h3>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadAuthenticatedPdf(
+                      `/api/admin/orders/${selected.id}/invoice/pdf`,
+                      `${selected.invoice?.invoiceNumber || selected.orderNumber}.pdf`,
+                    ).catch((err) => setError(err instanceof Error ? err.message : 'PDF download failed'))
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#C8FF00]/40 bg-[#C8FF00]/10 px-3 py-1.5 text-[11px] font-bold text-[#C8FF00] uppercase hover:bg-[#C8FF00]/20"
+                >
+                  <FileDown className="h-3.5 w-3.5" /> Invoice PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelected(null)}
+                  className="text-zinc-400 hover:text-white"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-4 space-y-4 text-xs">
+              {(() => {
+                let addr: Record<string, string> = {};
+                try {
+                  addr = JSON.parse(selected.shippingAddressJson) as Record<string, string>;
+                } catch {
+                  addr = {};
+                }
+                return (
+                  <div className="rounded-xl border border-white/10 bg-black/30 p-3.5">
+                    <div className="font-semibold text-white uppercase">Delivery Address</div>
+                    <p className="mt-1.5 font-medium text-zinc-200">
+                      {addr.recipientName || selected.user.fullName} · {addr.phone || selected.user.phone || '—'}
+                    </p>
+                    <p className="mt-1 leading-relaxed text-zinc-400">
+                      {addr.addressLine1 || '—'}
+                      {addr.addressLine2 ? `, ${addr.addressLine2}` : ''}
+                      {addr.landmark ? ` (Landmark: ${addr.landmark})` : ''}, {addr.city || ''}, {addr.district || ''},{' '}
+                      {addr.state || 'Tamil Nadu'} — {addr.pincode || selected.deliveryPincode}
+                    </p>
+                  </div>
+                );
+              })()}
+
+              <div className="rounded-xl border border-white/10 bg-black/30 p-3.5">
+                <div className="font-semibold text-white uppercase">Items</div>
+                <ul className="mt-2 space-y-1.5">
+                  {selected.items.map((it) => (
+                    <li key={it.id} className="flex justify-between text-zinc-300">
+                      <span>
+                        {it.productName} ({it.variantLabel}) × {it.quantity}
+                      </span>
+                      <span className="font-semibold text-white">{formatINR(it.lineTotal)}</span>
+                    </li>
+                  ))}
+                </ul>
+                <div className="mt-2 flex justify-between border-t border-white/10 pt-2 font-bold text-[#C8FF00]">
+                  <span>Grand Total (incl. delivery ₹{selected.deliveryCharge})</span>
+                  <span>{formatINR(selected.totalAmount)}</span>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-white/10 bg-black/30 p-3.5">
+                <div className="font-semibold text-white uppercase">Update Order Status</div>
+                <p className="mt-1 text-zinc-400">Current: {selected.status}</p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {(TRANSITIONS[selected.status] || []).map((next) => (
+                    <button
+                      key={next}
+                      type="button"
+                      onClick={() => handleStatusChange(selected.id, next)}
+                      className="rounded-lg bg-[#C8FF00] px-3 py-1.5 text-xs font-bold text-black uppercase"
+                    >
+                      Mark {next.replace(/_/g, ' ')}
+                    </button>
+                  ))}
+                  {(TRANSITIONS[selected.status] || []).length === 0 && (
+                    <span className="text-zinc-500">No further transitions available.</span>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

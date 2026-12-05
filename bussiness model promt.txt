@@ -1,0 +1,987 @@
+# MASTER PROJECT INSTRUCTIONS – SPORTS E-COMMERCE WEBSITE
+
+You are a senior full-stack developer, UI/UX designer, database architect and software tester.
+
+Your task is to build a complete, production-ready sports products e-commerce website.
+
+## 1. Core business requirements
+
+- Business: Sports products e-commerce.
+- Initial products: Sports equipment and accessories.
+- Future expansion: The system must support adding new sports categories and products without changing the architecture.
+- Delivery: Business's own delivery team.
+- Delivery charges: Calculated based on customer PIN code.
+- Delivery coverage: Tamil Nadu only.
+- Payments: All supported online payment methods through Razorpay and Cash on Delivery (COD).
+- Authentication: Customers must log in before placing orders.
+- Inventory: Reserve stock immediately after successful online payment. For COD, reserve stock after successful order confirmation.
+- Returns: Customers can request either a refund or an exchange.
+- WhatsApp notifications: Both customer and website owner.
+- Delivery reminders: One day before the expected delivery date and again on the delivery date.
+- Invoice: Automatically generate a PDF invoice with a unique order ID and order date.
+
+## 2. Development rules
+
+1. First inspect the existing project, its files, framework, database and current implementation.
+2. Do not unnecessarily replace existing working code.
+3. Do not create duplicate pages, components, database tables or APIs.
+4. Maintain a consistent design system across the entire website.
+5. Use reusable components and clean architecture.
+6. Never use dummy functionality for features that are supposed to work.
+7. Never display fake payment success, fake order status or fake inventory information.
+8. All sensitive API keys must be stored in environment variables.
+9. Validate all important operations on the backend, not only the frontend.
+10. Use database transactions for payment, inventory and order operations where necessary.
+11. Handle loading, empty, error and success states properly.
+12. Ensure responsive design for mobile, tablet and desktop.
+13. Never move to the next phase without completing and testing the current phase.
+14. Preserve existing functionality when making modifications.
+
+## 3. Execution protocol
+
+For every phase:
+
+- Inspect the existing implementation.
+- Identify what needs to be created or modified.
+- Implement the complete phase.
+- Test all relevant functionality.
+- Fix errors before declaring completion.
+- List the files modified.
+- Report any external credentials or client information required.
+- Do not claim a feature is complete if it is only a UI mockup.
+
+If a required external integration is missing, build the integration structure safely and clearly identify what credentials are needed.
+
+Your priority is correctness, reliability, security and a professional user experience.
+
+
+
+
+# PHASE 1 – DESIGN SYSTEM AND CUSTOMER STOREFRONT
+
+Build the complete customer-facing UI for the sports e-commerce website.
+
+Before coding, inspect the existing project and preserve its current framework and architecture.
+
+## 1. Design direction
+
+Create a premium, modern sports shopping experience.
+
+Design inspiration:
+- Nike
+- Adidas
+- Puma
+- Premium sports retail websites.
+
+The design must feel energetic, professional, modern and trustworthy.
+
+Use:
+- Strong typography.
+- High-quality product photography.
+- Clean layouts.
+- Consistent spacing.
+- Professional product cards.
+- Smooth but lightweight animations.
+- Modern navigation.
+- Clear calls to action.
+
+Avoid:
+- Generic AI-generated website layouts.
+- Excessive gradients.
+- Unnecessary animations.
+- Cluttered interfaces.
+- Inconsistent colors and typography.
+
+## 2. Homepage
+
+Create:
+
+- Professional navigation bar.
+- Brand logo area.
+- Search bar.
+- Login/profile option.
+- Shopping cart.
+- Hero banner featuring sports products.
+- Featured sports categories.
+- Trending products.
+- Best-selling products.
+- New arrivals.
+- Promotional banners.
+- Special offers.
+- Customer benefits section.
+- Footer with contact details, policies and social links.
+
+## 3. Product categories
+
+Initially support:
+- Cricket
+- Football
+- Badminton
+- Tennis
+- Basketball
+- Fitness equipment
+- Sports accessories
+- Other sports products.
+
+The admin must be able to add new categories later.
+
+## 4. Product listing page
+
+Include:
+- Product image.
+- Product name.
+- Price.
+- Discounted price.
+- Availability status.
+- Ratings and reviews.
+- Add-to-cart option.
+- Product details navigation.
+
+Filters:
+- Category.
+- Price range.
+- Brand.
+- Availability.
+- Ratings.
+
+Sorting:
+- Price low to high.
+- Price high to low.
+- Newest.
+- Best selling.
+
+## 5. Product details page
+
+Include:
+- Multiple product images.
+- Product name.
+- Description.
+- Price and discount.
+- Available sizes and variants.
+- Stock availability.
+- Quantity selector.
+- Add to cart.
+- Product specifications.
+- Delivery PIN code checker.
+- Estimated delivery date.
+- Related products.
+
+## 6. Cart page
+
+Display:
+- Products selected.
+- Product quantity.
+- Individual price.
+- Total price.
+- Remove product.
+- Update quantity.
+- Subtotal.
+- Estimated delivery charges where available.
+- Final estimated amount.
+
+## 7. Responsive design
+
+Every page must work properly on mobile, tablet and desktop.
+
+## Completion requirements
+
+Complete the homepage, product listing, product details and cart UI.
+
+Use realistic sample data only for visual development. Clearly separate sample data from actual production data.
+
+Test navigation, responsive layouts and all visible interactions.
+
+Do not proceed to Phase 2 until Phase 1 is verified.
+
+
+
+
+
+
+# PHASE 7 – RETURNS, REFUNDS, EXCHANGES AND QUALITY ASSURANCE
+
+Implement a complete return management system.
+
+Customers must be able to choose either a refund or exchange.
+
+## 1. Customer return portal
+
+Inside the customer's order history, provide a Return/Exchange option for eligible orders.
+
+Customers must be able to:
+
+- Select the product.
+- Select quantity.
+- Choose refund or exchange.
+- Select a return reason.
+- Provide additional comments.
+- Upload supporting images if required.
+- Submit a request.
+- Track request status.
+
+## 2. Return policy
+
+Make return eligibility configurable by the administrator.
+
+Use the business's final approved return policy.
+
+Do not invent return periods or refund percentages.
+
+Display the applicable policy clearly before the customer submits a request.
+
+## 3. Admin return management
+
+Admin must be able to:
+
+- View return requests.
+- Review reasons.
+- View uploaded images.
+- Approve requests.
+- Reject requests.
+- Add rejection reasons.
+- Approve refunds.
+- Approve exchanges.
+- Update return status.
+
+## 4. Refund processing
+
+For online payments:
+- Integrate Razorpay refund functionality.
+- Record refund ID.
+- Record refund amount.
+- Record refund status.
+- Handle failed refund requests.
+
+For COD:
+- Record the approved refund amount.
+- Allow the business to manage the actual refund settlement.
+- Maintain a complete audit trail.
+
+Never claim that a refund is completed until the payment provider confirms it.
+
+## 5. Exchange processing
+
+Allow customers to select:
+- Replacement product.
+- Available size or variant.
+- Exchange quantity.
+
+Check inventory before confirming the exchange.
+
+Prevent exchanges when stock is unavailable.
+
+## 6. Final quality assurance
+
+Test the complete customer journey:
+
+Registration → Login → Browse → Search → Product → Cart → Address → PIN code → Checkout → Payment → Order Confirmation → Invoice → WhatsApp → Delivery → Return/Refund/Exchange.
+
+Also test:
+- Invalid inputs.
+- Empty cart.
+- Out-of-stock products.
+- Failed payments.
+- Duplicate payments.
+- Invalid PIN codes.
+- Unauthorized admin access.
+- Unauthorized delivery staff access.
+- Duplicate WhatsApp reminders.
+- Network failures.
+- Mobile responsiveness.
+
+Fix all critical and high-priority issues.
+
+Do not proceed to Phase 8 until testing is complete.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# PHASE 2 – DATABASE, AUTHENTICATION AND BACKEND ARCHITECTURE
+
+Implement the backend and database for the sports e-commerce website.
+
+First inspect the existing project and reuse its current stack wherever possible.
+
+## 1. Database architecture
+
+Create properly structured database models/tables for:
+
+1. Users
+2. Customer addresses
+3. Products
+4. Product categories
+5. Product images
+6. Product variants
+7. Inventory
+8. Cart
+9. Cart items
+10. Orders
+11. Order items
+12. Payments
+13. Delivery PIN code rates
+14. Delivery assignments
+15. Invoices
+16. Return requests
+17. Refunds
+18. Exchanges
+19. WhatsApp notification logs
+20. Admin users
+21. Product reviews
+22. Stock movement history.
+
+Use proper primary keys, foreign keys, indexes, constraints and timestamps.
+
+Avoid duplicate records and inconsistent relationships.
+
+## 2. Customer authentication
+
+Implement:
+- Customer registration.
+- Login.
+- Logout.
+- Password hashing.
+- Secure session or token management.
+- Forgot password.
+- Reset password.
+- Protected customer routes.
+
+Customers must log in before placing an order.
+
+Allow customers to browse products without logging in.
+
+## 3. Customer profile
+
+Customers must be able to:
+- View profile.
+- Update personal information.
+- Add addresses.
+- Edit addresses.
+- Delete addresses.
+- Select default address.
+- View previous orders.
+
+## 4. Backend APIs
+
+Create secure APIs for:
+- Products.
+- Categories.
+- Search.
+- Filters.
+- Cart.
+- Authentication.
+- Addresses.
+- Inventory.
+- Orders.
+- Payments.
+- Returns.
+
+Use proper validation and error handling.
+
+## 5. Security
+
+- Validate every incoming request.
+- Use role-based authorization.
+- Prevent unauthorized admin access.
+- Protect sensitive customer information.
+- Prevent SQL injection.
+- Apply rate limiting where appropriate.
+- Never expose secret keys.
+
+## Completion requirements
+
+Verify database relationships, authentication, API responses, validation and authorization.
+
+Provide database migration instructions.
+
+Do not proceed to Phase 3 until backend functionality is verified.
+
+
+
+
+
+# PHASE 3 – CHECKOUT, PAYMENT GATEWAY AND INVENTORY MANAGEMENT
+
+Implement a fully functional checkout and payment system.
+
+## 1. Checkout process
+
+The customer must:
+
+1. Log in.
+2. Select products.
+3. Add products to cart.
+4. Select or add delivery address.
+5. Enter a valid Tamil Nadu PIN code.
+6. See applicable delivery charges.
+7. View estimated delivery date.
+8. Select payment method.
+9. Confirm the order.
+
+Show a complete price breakdown:
+
+- Product subtotal.
+- Discounts.
+- Delivery charges.
+- Taxes, if applicable.
+- Final payable amount.
+
+## 2. PIN code-based delivery charges
+
+Create an admin-manageable PIN code delivery system.
+
+For each serviceable PIN code, store:
+- PIN code.
+- District.
+- Delivery charge.
+- Estimated delivery duration.
+- Service availability.
+
+If the PIN code is not serviceable, clearly inform the customer and prevent checkout.
+
+Restrict delivery to Tamil Nadu.
+
+Never calculate delivery charges using arbitrary frontend values.
+
+## 3. Razorpay integration
+
+Integrate Razorpay.
+
+Support payment methods available through the configured Razorpay account.
+
+Implement:
+- Order creation.
+- Payment initiation.
+- Payment verification.
+- Signature verification.
+- Webhook verification.
+- Failed payment handling.
+- Successful payment handling.
+- Duplicate payment prevention.
+
+Never trust frontend payment success alone.
+
+## 4. Cash on Delivery
+
+Implement COD.
+
+Allow COD only for eligible delivery PIN codes and orders according to admin settings.
+
+Record COD orders with the appropriate pending collection status.
+
+## 5. Inventory reservation
+
+Online payments:
+- Reserve stock only after successful payment verification.
+- Reduce available stock atomically.
+- Prevent overselling.
+
+COD:
+- Reserve stock after successful order confirmation.
+
+Failed or abandoned payments:
+- Do not permanently deduct stock.
+- Release temporary reservations when applicable.
+
+Cancellations:
+- Restore stock when cancellation is approved and the order has not been dispatched.
+
+Maintain inventory movement history.
+
+## 6. Order confirmation
+
+After successful order placement:
+- Generate unique order ID.
+- Save order details.
+- Generate PDF invoice.
+- Show order confirmation page.
+- Send WhatsApp notification to customer and website owner.
+
+Ensure duplicate requests cannot create duplicate orders.
+
+## Completion requirements
+
+Test successful payments, failed payments, COD, duplicate webhooks, stock availability, concurrent purchases and PIN code validation.
+
+Do not proceed to Phase 4 until all payment and stock workflows are verified.
+
+
+
+
+
+
+
+
+# PHASE 4 – ADMIN DASHBOARD AND BUSINESS MANAGEMENT
+
+Build a secure, professional admin dashboard.
+
+Only authorized administrators can access it.
+
+## 1. Dashboard overview
+
+Display:
+- Total orders.
+- Today's orders.
+- Total sales.
+- Today's sales.
+- Pending orders.
+- Processing orders.
+- Shipped orders.
+- Delivered orders.
+- Cancelled orders.
+- Low-stock products.
+- Out-of-stock products.
+- Pending return requests.
+
+Use actual database data.
+
+## 2. Product management
+
+Admin must be able to:
+- Add products.
+- Edit products.
+- Delete or archive products.
+- Upload multiple product images.
+- Add product descriptions.
+- Set prices.
+- Set discounts.
+- Add categories.
+- Add brands.
+- Add sizes and variants.
+- Update stock quantities.
+- Set minimum stock alerts.
+- Enable or disable products.
+
+## 3. Inventory management
+
+Display:
+- Current stock.
+- Reserved stock.
+- Available stock.
+- Sold quantity.
+- Stock movement history.
+
+Available stock must be calculated correctly.
+
+Implement low-stock and out-of-stock alerts.
+
+## 4. Order management
+
+Admin must be able to:
+- View all orders.
+- Search by order ID.
+- Search by customer name.
+- Filter by date.
+- Filter by payment method.
+- Filter by order status.
+- View complete order details.
+- Update order status.
+- View payment information.
+- View customer address.
+- Download invoices.
+
+## 5. Order status
+
+Implement the following workflow:
+
+Order Placed → Confirmed → Processing → Packed → Out for Delivery → Delivered.
+
+Also support:
+- Cancelled.
+- Return Requested.
+- Returned.
+- Refund Initiated.
+- Refunded.
+- Exchange Processing.
+
+Validate permitted status transitions.
+
+## 6. Delivery management
+
+Allow the admin to assign orders to delivery staff.
+
+Admin must be able to:
+- Add delivery staff.
+- Edit delivery staff details.
+- Assign orders.
+- Reassign orders.
+- View delivery status.
+- View pending deliveries.
+- View completed deliveries.
+
+## 7. Reports
+
+Display:
+- Daily sales.
+- Weekly sales.
+- Monthly sales.
+- Product-wise sales.
+- Category-wise sales.
+- Best-selling products.
+- Payment method breakdown.
+
+## Completion requirements
+
+Verify all admin actions, role permissions, database updates and reports.
+
+
+
+
+
+
+
+# PHASE 5 – OWN DELIVERY TEAM MANAGEMENT
+
+Implement a dedicated delivery management system for the business's own delivery team.
+
+Do not depend on third-party courier integrations.
+
+## 1. Delivery staff login
+
+Create a separate delivery staff interface.
+
+Delivery staff must be able to securely log in and access only their assigned deliveries.
+
+## 2. Delivery dashboard
+
+Display:
+- Assigned orders.
+- Today's deliveries.
+- Pending deliveries.
+- Out-for-delivery orders.
+- Successfully delivered orders.
+- Failed delivery attempts.
+
+## 3. Order details
+
+For each assigned order, display:
+- Order ID.
+- Customer name.
+- Customer phone number.
+- Delivery address.
+- PIN code.
+- Products.
+- Quantity.
+- COD collection amount, if applicable.
+- Expected delivery date.
+
+## 4. Delivery status updates
+
+Delivery staff must be able to update:
+
+- Assigned.
+- Picked Up.
+- Out for Delivery.
+- Delivered.
+- Delivery Failed.
+
+Require appropriate validation.
+
+For successful delivery, record:
+- Delivery date and time.
+- Staff member.
+- Delivery confirmation.
+
+For failed deliveries, record the reason.
+
+## 5. Customer notifications
+
+When delivery status changes, notify the customer through WhatsApp.
+
+Notify the website owner about:
+- Delivery assignment.
+- Delivery failure.
+- Successful delivery.
+
+## 6. Delivery reminders
+
+Implement automated reminders:
+
+One day before expected delivery:
+- Send customer reminder.
+- Notify website owner.
+
+On the expected delivery date:
+- Send another reminder to the customer.
+- Notify website owner.
+
+Do not send reminders for cancelled or already delivered orders.
+
+Prevent duplicate reminders.
+
+## Completion requirements
+
+Test delivery assignment, staff permissions, status updates, failed deliveries, notifications and reminder scheduling.
+
+
+
+
+
+
+# PHASE 6 – WHATSAPP CLOUD API AND PDF INVOICE AUTOMATION
+
+Implement WhatsApp Business Cloud API integration.
+
+Both customers and the website owner must receive relevant notifications.
+
+## 1. WhatsApp integration
+
+Use the official Meta WhatsApp Cloud API.
+
+Use environment variables for:
+- WhatsApp access token.
+- Phone number ID.
+- Business account ID.
+- Webhook verification token.
+
+Never hardcode credentials.
+
+## 2. Customer notifications
+
+Send WhatsApp messages for:
+
+1. Successful order placement.
+2. Order confirmation.
+3. Payment confirmation.
+4. Payment failure, where appropriate.
+5. Order processing.
+6. Order packed.
+7. Out for delivery.
+8. Delivery reminder one day before.
+9. Delivery reminder on delivery date.
+10. Successful delivery.
+11. Order cancellation.
+12. Return request updates.
+13. Refund updates.
+14. Exchange updates.
+
+## 3. Website owner notifications
+
+Notify the owner about:
+
+- New orders.
+- Customer name.
+- Order ID.
+- Order date.
+- Ordered products.
+- Product quantities.
+- Total amount.
+- Payment method.
+- Payment status.
+- Delivery PIN code.
+- Expected delivery date.
+- Low-stock products.
+- Out-of-stock products.
+- Return requests.
+- Refund requests.
+- Failed deliveries.
+
+## 4. WhatsApp templates
+
+Use approved WhatsApp message templates wherever required by Meta's messaging rules.
+
+Create placeholders for:
+- Customer name.
+- Order ID.
+- Order date.
+- Product details.
+- Total amount.
+- Delivery date.
+- Order status.
+
+Handle API failures and log message delivery status.
+
+Do not falsely mark failed WhatsApp messages as sent.
+
+## 5. PDF invoice generation
+
+Automatically generate a professional PDF invoice.
+
+Include:
+- Business name.
+- Business address.
+- Contact details.
+- GSTIN, if applicable.
+- Invoice number.
+- Order ID.
+- Invoice date.
+- Customer name.
+- Billing address.
+- Delivery address.
+- Product names.
+- Quantities.
+- Unit prices.
+- Discounts.
+- Applicable taxes.
+- Delivery charges.
+- Grand total.
+- Payment method.
+- Payment status.
+
+The invoice must be downloadable from:
+- Customer account.
+- Admin dashboard.
+
+## Completion requirements
+
+Test WhatsApp template delivery, webhook handling, failure logging, duplicate prevention, PDF generation and invoice accuracy.
+
+
+
+
+
+# PHASE 8 – PRODUCTION DEPLOYMENT AND LAUNCH
+
+Prepare the sports e-commerce website for production.
+
+Do not deploy an untested application.
+
+## 1. Production configuration
+
+Configure:
+- Production database.
+- Backend hosting.
+- Frontend hosting.
+- Domain.
+- SSL/HTTPS.
+- Environment variables.
+- File/image storage.
+- Database backups.
+
+Reuse the existing technology stack unless there is a genuine technical reason to change it.
+
+## 2. Domain configuration
+
+Connect the business's domain.
+
+Ensure:
+- Correct DNS records.
+- HTTPS.
+- Secure redirects.
+- Working frontend and backend URLs.
+
+## 3. Razorpay production setup
+
+Configure production Razorpay credentials.
+
+Verify:
+- Payment gateway.
+- Webhook URL.
+- Payment signature verification.
+- Refund functionality.
+- COD functionality.
+
+Do not expose test credentials in production.
+
+## 4. WhatsApp production setup
+
+Configure:
+- Meta Business account.
+- WhatsApp Business phone number.
+- Cloud API.
+- Approved templates.
+- Webhook URL.
+- Access token.
+
+Test customer and owner notifications.
+
+## 5. Admin setup
+
+Create the first authorized administrator securely.
+
+Do not expose public admin registration.
+
+Provide instructions for adding delivery staff.
+
+## 6. Database and security
+
+Before launch:
+- Run production migrations.
+- Configure database backups.
+- Verify access permissions.
+- Enable HTTPS.
+- Check API security.
+- Protect sensitive information.
+- Verify error logging.
+- Remove development credentials.
+- Disable unnecessary debugging.
+
+## 7. Final production testing
+
+Test:
+- Customer registration.
+- Login.
+- Product browsing.
+- Cart.
+- Checkout.
+- Razorpay.
+- COD.
+- Stock reservation.
+- PIN code delivery calculation.
+- Admin dashboard.
+- Delivery staff portal.
+- WhatsApp messages.
+- PDF invoices.
+- Reminders.
+- Returns.
+- Refunds.
+- Exchanges.
+
+## 8. Final handover report
+
+Provide:
+
+1. Live website URL.
+2. Admin dashboard URL.
+3. Delivery staff dashboard URL.
+4. Technology stack.
+5. Database structure.
+6. API documentation.
+7. Environment variable list.
+8. Integration setup instructions.
+9. Deployment instructions.
+10. Backup and recovery instructions.
+11. Known limitations.
+12. Remaining tasks, if any.
+
+The project is complete only when all critical customer and admin workflows work in the production environment.
+
+Never claim successful production deployment without verifying it.
+
+
+
+
+
+
+
+i will give the details of following at last 
+
+
+
+
+
+Client information and credentials checklist
+Keep this checklist ready before production integration.
+Integration	What you need from client
+Razorpay	Merchant account and API credentials
+WhatsApp Cloud API	Business number, Meta setup and approved templates
+Database	Hosting/account credentials
+Domain	Domain ownership or purchase
+Delivery	PIN code rates, delivery areas and staff details
+Invoice	Business details and GST information, if applicable
+Returns	Final return, refund and exchange policy
+Business	Logo, product images, contact details
+

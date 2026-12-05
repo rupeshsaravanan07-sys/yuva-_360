@@ -1,0 +1,88 @@
+import { Category } from '../types/store';
+
+/**
+ * PHASE 1 SAMPLE DATA — Categories
+ * Structured to mirror Phase 2 `product_categories` schema for seamless API replacement.
+ */
+export const SAMPLE_CATEGORIES: Category[] = [
+  {
+    id: 'cat-cricket',
+    slug: 'cricket',
+    name: 'Cricket',
+    tagline: 'Hand-pressed English willow & match leather precision.',
+    environmentLabel: 'FLOODLIT TEST ARENA',
+    accentColor: '#C8FF00',
+    image: '/images/prod-cricket-bat.jpg',
+    productCount: 0,
+  },
+  {
+    id: 'cat-football',
+    slug: 'football',
+    name: 'Football',
+    tagline: 'Thermally bonded flight spheres & turf-locked traction.',
+    environmentLabel: 'NIGHT PITCH STADIUM',
+    accentColor: '#38BDF8',
+    image: '/images/prod-football.jpg',
+    productCount: 0,
+  },
+  {
+    id: 'cat-basketball',
+    slug: 'basketball',
+    name: 'Basketball',
+    tagline: 'Deep-channel composite grip built for indoor & street courts.',
+    environmentLabel: 'HARDWOOD ARENA',
+    accentColor: '#FF5A1F',
+    image: '/images/prod-basketball.jpg',
+    productCount: 0,
+  },
+  {
+    id: 'cat-badminton',
+    slug: 'badminton',
+    name: 'Badminton',
+    tagline: 'Ultra-high modulus carbon frames for explosive smash speed.',
+    environmentLabel: 'PRO INDOOR COURT',
+    accentColor: '#C8FF00',
+    image: '/images/prod-badminton.jpg',
+    productCount: 0,
+  },
+  {
+    id: 'cat-fitness',
+    slug: 'fitness-gym',
+    name: 'Fitness & Gym',
+    tagline: 'Precision-knurled steel & competition conditioning hardware.',
+    environmentLabel: 'STRENGTH LAB',
+    accentColor: '#F59E0B',
+    image: '/images/prod-gym.jpg',
+    productCount: 0,
+  },
+  {
+    id: 'cat-running',
+    slug: 'running',
+    name: 'Running',
+    tagline: 'Carbon-plated propulsion engineered for road & track PB chasing.',
+    environmentLabel: 'NIGHT TRACK',
+    accentColor: '#A3E635',
+    image: '/images/prod-running-shoe.jpg',
+    productCount: 0,
+  },
+  {
+    id: 'cat-accessories',
+    slug: 'sports-accessories',
+    name: 'Sports Accessories',
+    tagline: 'Thermal hydration, wraps, grips & tactical kit bags.',
+    environmentLabel: 'LOCKER ROOM',
+    accentColor: '#E4E4E7',
+    image: '/images/prod-accessories.jpg',
+    productCount: 0,
+  },
+  {
+    id: 'cat-other',
+    slug: 'other-sports',
+    name: 'Other Sports Products',
+    tagline: 'Tennis, table tennis, volleyball & court training essentials.',
+    environmentLabel: 'MULTI-SPORT DOME',
+    accentColor: '#22D3EE',
+    image: '/images/prod-badminton.jpg',
+    productCount: 0,
+  },
+];

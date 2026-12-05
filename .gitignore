@@ -1,0 +1,10 @@
+node_modules
+dist
+dist-server
+.env
+prisma/*.db
+prisma/*.db-journal
+*.log
+storage/
+public/uploads/
+*.tsbuildinfo
