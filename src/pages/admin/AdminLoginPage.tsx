@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Shield, Lock, Mail, AlertTriangle, ArrowRight } from 'lucide-react';
 import { BrandLogo } from '../../components/BrandLogo';
 
@@ -95,6 +95,12 @@ export const AdminLoginPage: React.FC = () => {
             {loading ? 'Verifying...' : 'Sign In to Dashboard'} <ArrowRight className="h-4 w-4" />
           </button>
         </form>
+
+        <div className="mt-5 border-t border-white/10 pt-4 text-center text-xs text-zinc-400">
+          <Link to="/login" className="hover:text-[#C8FF00]">
+            ← Customer Phone OTP Login
+          </Link>
+        </div>
       </div>
     </div>
   );

@@ -293,12 +293,20 @@ export const AccountPage: React.FC = () => {
                     className="mt-1.5 w-full rounded-full border border-white/15 bg-black/50 px-4 py-3 text-sm text-white outline-none focus:border-[#C8FF00]"
                   />
                 </label>
-                <button
-                  type="submit"
-                  className="rounded-full bg-[#C8FF00] px-6 py-3 text-xs font-extrabold tracking-wider text-black uppercase transition hover:bg-[#d8ff4d]"
-                >
-                  Save Profile
-                </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="submit"
+                    className="rounded-full bg-[#C8FF00] px-6 py-3 text-xs font-extrabold tracking-wider text-black uppercase transition hover:bg-[#d8ff4d]"
+                  >
+                    Save Profile
+                  </button>
+                  <Link
+                    to="/"
+                    className="rounded-full border border-white/15 px-5 py-3 text-xs font-semibold tracking-wider text-zinc-200 uppercase transition hover:border-[#C8FF00] hover:text-[#C8FF00]"
+                  >
+                    Back to Home →
+                  </Link>
+                </div>
               </div>
             </form>
           )}
