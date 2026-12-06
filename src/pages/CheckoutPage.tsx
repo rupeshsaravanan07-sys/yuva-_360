@@ -16,6 +16,10 @@ import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { formatINR } from '../utils/format';
 import { AddressFormFields, DetailedAddressFormValues } from '../components/AddressFormFields';
+import {
+  launchRazorpayCheckoutModal,
+  RazorpayOrderSession,
+} from '../utils/razorpayCheckout';
 
 interface AddressRecord {
   id: string;
@@ -59,25 +63,13 @@ interface QuotePreview {
   };
 }
 
-declare global {
-  interface Window {
-    Razorpay?: new (options: Record<string, unknown>) => {
-      open: () => void;
-      on: (event: string, handler: (resp: Record<string, unknown>) => void) => void;
-    };
-  }
+interface PendingRazorpaySession extends RazorpayOrderSession {
+  addressId: string;
+  totalAmount: number;
 }
 
-function loadRazorpayScript(): Promise<boolean> {
-  if (window.Razorpay) return Promise.resolve(true);
-  return new Promise((resolve) => {
-    const script = document.createElement('script');
-    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-    script.async = true;
-    script.onload = () => resolve(true);
-    script.onerror = () => resolve(false);
-    document.body.appendChild(script);
-  });
+function createIdempotencyKey() {
+  return `chk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 export const CheckoutPage: React.FC = () => {
@@ -108,9 +100,10 @@ export const CheckoutPage: React.FC = () => {
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const idempotencyKeyRef = useRef<string>(
-    `chk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
-  );
+  const [paymentNotice, setPaymentNotice] = useState<string | null>(null);
+  const [pendingRazorpayOrder, setPendingRazorpayOrder] =
+    useState<PendingRazorpaySession | null>(null);
+  const idempotencyKeyRef = useRef<string>(createIdempotencyKey());
 
   const fetchConfigAndAddresses = useCallback(async () => {
     try {
@@ -176,6 +169,13 @@ export const CheckoutPage: React.FC = () => {
     };
   }, [user, selectedAddressId, cartLines.length, razorpayConfigured]);
 
+  useEffect(() => {
+    setPendingRazorpayOrder(null);
+    setPaymentNotice(null);
+    setSubmitError(null);
+    idempotencyKeyRef.current = createIdempotencyKey();
+  }, [selectedAddressId, cartLines.length]);
+
   if (authLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#050507] pt-24 text-sm text-zinc-400">
@@ -233,10 +233,15 @@ export const CheckoutPage: React.FC = () => {
   const handlePlaceOrder = async () => {
     if (!selectedAddressId || !quote) return;
     setSubmitError(null);
+    setPaymentNotice(null);
     setSubmitting(true);
 
     try {
       if (paymentMethod === 'COD') {
+        if (pendingRazorpayOrder) {
+          idempotencyKeyRef.current = createIdempotencyKey();
+          setPendingRazorpayOrder(null);
+        }
         const res = await fetch('/api/checkout/cod', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -255,103 +260,79 @@ export const CheckoutPage: React.FC = () => {
         return;
       }
 
-      // Razorpay Flow
-      const loaded = await loadRazorpayScript();
-      if (!loaded || !window.Razorpay) {
-        throw new Error('Unable to load Razorpay Checkout script. Check your connection.');
-      }
+      // Razorpay Standard Checkout Flow (reuse existing unpaid order on retry to prevent duplicates)
+      const canRetryExisting =
+        pendingRazorpayOrder &&
+        pendingRazorpayOrder.addressId === selectedAddressId &&
+        pendingRazorpayOrder.totalAmount === quote.breakdown.totalAmount;
 
-      const createRes = await fetch('/api/checkout/razorpay/create-order', {
+      const endpoint = canRetryExisting
+        ? '/api/checkout/razorpay/retry'
+        : '/api/checkout/razorpay/create-order';
+
+      const bodyPayload = canRetryExisting
+        ? { orderId: pendingRazorpayOrder.orderId }
+        : {
+            addressId: selectedAddressId,
+            idempotencyKey: idempotencyKeyRef.current,
+          };
+
+      const createRes = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({
-          addressId: selectedAddressId,
-          idempotencyKey: idempotencyKeyRef.current,
-        }),
+        body: JSON.stringify(bodyPayload),
       });
       const orderPayload = await createRes.json();
       if (!createRes.ok) {
+        if (orderPayload.code === 'RETRY_REQUIRED' && orderPayload.orderId) {
+          setPendingRazorpayOrder({
+            orderId: orderPayload.orderId,
+            orderNumber: '',
+            razorpayOrderId: '',
+            amountPaise: quote.breakdown.totalAmount * 100,
+            currency: 'INR',
+            razorpayKeyId: '',
+            addressId: selectedAddressId,
+            totalAmount: quote.breakdown.totalAmount,
+          });
+        }
         throw new Error(orderPayload.error || 'Unable to initiate Razorpay payment.');
       }
 
-      const rzp = new window.Razorpay({
-        key: orderPayload.razorpayKeyId,
-        amount: orderPayload.amountPaise,
+      const session: PendingRazorpaySession = {
+        orderId: orderPayload.orderId,
+        orderNumber: orderPayload.orderNumber,
+        razorpayOrderId: orderPayload.razorpayOrderId,
+        amountPaise: orderPayload.amountPaise,
         currency: orderPayload.currency,
-        name: 'Yuva360 Sports Club',
-        description: `Order ${orderPayload.orderNumber}`,
-        order_id: orderPayload.razorpayOrderId,
+        razorpayKeyId: orderPayload.razorpayKeyId,
+        addressId: selectedAddressId,
+        totalAmount: quote.breakdown.totalAmount,
+      };
+      setPendingRazorpayOrder(session);
+
+      await launchRazorpayCheckoutModal({
+        session,
         prefill: {
           name: user.fullName,
           email: user.email || undefined,
           contact: user.phone || undefined,
         },
-        theme: { color: '#C8FF00' },
-        handler: async (resp: {
-          razorpay_order_id: string;
-          razorpay_payment_id: string;
-          razorpay_signature: string;
-        }) => {
-          try {
-            const verifyRes = await fetch('/api/checkout/razorpay/verify', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              credentials: 'include',
-              body: JSON.stringify({
-                orderId: orderPayload.orderId,
-                razorpayOrderId: resp.razorpay_order_id,
-                razorpayPaymentId: resp.razorpay_payment_id,
-                razorpaySignature: resp.razorpay_signature,
-              }),
-            });
-            const verifyData = await verifyRes.json();
-            if (!verifyRes.ok) {
-              setSubmitError(verifyData.error || 'Payment verification failed.');
-              setSubmitting(false);
-              return;
-            }
-            clearCart();
-            navigate(`/order-confirmation/${verifyData.order.id}`);
-          } catch {
-            setSubmitError('Payment verification failed. Contact support if charged.');
-            setSubmitting(false);
-          }
+        onVerified: (verifiedOrder) => {
+          setPendingRazorpayOrder(null);
+          clearCart();
+          navigate(`/order-confirmation/${verifiedOrder.id}`);
         },
-        modal: {
-          ondismiss: async () => {
-            await fetch('/api/checkout/razorpay/failure', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              credentials: 'include',
-              body: JSON.stringify({
-                orderId: orderPayload.orderId,
-                razorpayOrderId: orderPayload.razorpayOrderId,
-                reason: 'Customer dismissed Razorpay modal',
-              }),
-            }).catch(() => {});
-            setSubmitting(false);
-          },
+        onFailed: (msg) => {
+          setSubmitError(msg);
+          setSubmitting(false);
+        },
+        onCancelled: (msg) => {
+          setPaymentNotice(msg);
+          setSubmitting(false);
         },
       });
-
-      rzp.on('payment.failed', async (resp: Record<string, unknown>) => {
-        const errObj = resp.error as { description?: string } | undefined;
-        await fetch('/api/checkout/razorpay/failure', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({
-            orderId: orderPayload.orderId,
-            razorpayOrderId: orderPayload.razorpayOrderId,
-            reason: errObj?.description || 'Payment failed at gateway',
-          }),
-        }).catch(() => {});
-        setSubmitError(errObj?.description || 'Payment failed. Stock was not deducted.');
-        setSubmitting(false);
-      });
-
-      rzp.open();
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Checkout failed.');
       setSubmitting(false);
@@ -593,6 +574,13 @@ export const CheckoutPage: React.FC = () => {
                 </p>
               )}
 
+              {paymentNotice && (
+                <div className="mt-4 flex items-start gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                  <span>{paymentNotice}</span>
+                </div>
+              )}
+
               {submitError && (
                 <div className="mt-4 flex items-start gap-2 rounded-2xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-200">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
@@ -613,9 +601,11 @@ export const CheckoutPage: React.FC = () => {
               >
                 <Lock className="h-4 w-4" />
                 {submitting
-                  ? 'Confirming Order...'
+                  ? 'Processing Payment...'
                   : paymentMethod === 'RAZORPAY'
-                    ? 'Pay Securely with Razorpay'
+                    ? pendingRazorpayOrder
+                      ? 'Retry Payment with Razorpay'
+                      : 'Pay Securely with Razorpay'
                     : 'Confirm COD Order'}
               </button>
 

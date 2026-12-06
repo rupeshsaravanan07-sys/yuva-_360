@@ -43,8 +43,12 @@ export const env = {
   businessGstin: process.env.BUSINESS_GSTIN?.trim() || '',
 };
 
+export function isRazorpayTestMode(): boolean {
+  return env.razorpayKeyId.startsWith('rzp_test_');
+}
+
 export function isRazorpayConfigured(): boolean {
-  return Boolean(env.razorpayKeyId && env.razorpayKeySecret);
+  return Boolean(env.razorpayKeyId && env.razorpayKeySecret && isRazorpayTestMode());
 }
 
 export function isWhatsAppConfigured(): boolean {

@@ -339,6 +339,8 @@ export async function finalizeRazorpayPayment(params: {
   razorpaySignature?: string;
   webhookEventId?: string;
   rawPayloadJson?: string;
+  paidAmountPaise?: number;
+  paidCurrency?: string;
 }) {
   const txResult = await prisma.$transaction(async (tx) => {
     const payment = await tx.payment.findUnique({
@@ -347,6 +349,7 @@ export async function finalizeRazorpayPayment(params: {
         order: {
           include: {
             items: true,
+            payments: true,
             invoice: true,
             user: { select: { phone: true, fullName: true } },
           },
@@ -367,9 +370,50 @@ export async function finalizeRazorpayPayment(params: {
       }
     }
 
-    // Idempotent return if already captured
-    if (payment.status === 'CAPTURED' && payment.order.paymentStatus === 'PAID') {
+    // Idempotent return if this payment or order is already captured/paid
+    if (
+      (payment.status === 'CAPTURED' && payment.order.paymentStatus === 'PAID') ||
+      payment.order.paymentStatus === 'PAID'
+    ) {
+      if (
+        params.webhookEventId &&
+        payment.status === 'CAPTURED' &&
+        !payment.webhookEventId &&
+        payment.razorpayPaymentId === params.razorpayPaymentId
+      ) {
+        await tx.payment.update({
+          where: { id: payment.id },
+          data: { webhookEventId: params.webhookEventId },
+        });
+      }
       return { order: payment.order, alreadyProcessed: true };
+    }
+
+    if (payment.order.status === 'CANCELLED') {
+      throw new CheckoutError(
+        'Cannot capture payment for a cancelled order.',
+        409,
+        'ORDER_CANCELLED',
+      );
+    }
+
+    if (
+      typeof params.paidAmountPaise === 'number' &&
+      params.paidAmountPaise !== payment.amount * 100
+    ) {
+      throw new CheckoutError(
+        'Captured Razorpay amount does not match server order total.',
+        400,
+        'AMOUNT_MISMATCH',
+      );
+    }
+
+    if (params.paidCurrency && params.paidCurrency.toUpperCase() !== payment.currency) {
+      throw new CheckoutError(
+        'Captured Razorpay currency does not match INR.',
+        400,
+        'CURRENCY_MISMATCH',
+      );
     }
 
     // Reserve stock atomically ONLY upon verified payment success
@@ -390,6 +434,7 @@ export async function finalizeRazorpayPayment(params: {
       data: {
         status: 'CAPTURED',
         razorpayPaymentId: params.razorpayPaymentId,
+        failureReason: null,
         ...(params.razorpaySignature ? { razorpaySignature: params.razorpaySignature } : {}),
         ...(params.webhookEventId ? { webhookEventId: params.webhookEventId } : {}),
         ...(params.rawPayloadJson ? { rawPayloadJson: params.rawPayloadJson } : {}),

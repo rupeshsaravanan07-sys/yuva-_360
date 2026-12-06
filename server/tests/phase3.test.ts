@@ -1,11 +1,12 @@
 import crypto from 'crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import bcrypt from 'bcryptjs';
 import { createApp } from '../src/app';
 import { env } from '../src/config/env';
 import { prisma } from '../src/lib/prisma';
 import { signAdminToken } from '../src/middleware/auth';
+import { setRazorpayOrderCreator } from '../src/routes/checkout';
 import { seedBaseData } from '../../prisma/seed';
 
 const app = createApp();
@@ -37,6 +38,18 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
   beforeAll(async () => {
     process.env.NODE_ENV = 'test';
     await seedBaseData();
+
+    // Clean up any leftover test users from interrupted runs
+    await prisma.order
+      .deleteMany({
+        where: { user: { phone: { in: ['9840111111', '9840222222'] } } },
+      })
+      .catch(() => {});
+    await prisma.user
+      .deleteMany({
+        where: { phone: { in: ['9840111111', '9840222222'] } },
+      })
+      .catch(() => {});
 
     // Configure test-only Razorpay secrets in memory for signature & webhook verification tests
     env.razorpayKeyId = 'rzp_test_local_key';
@@ -159,7 +172,15 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
     inventoryId = inv.id;
   });
 
+  afterEach(() => {
+    setRazorpayOrderCreator(undefined);
+    env.razorpayKeyId = 'rzp_test_local_key';
+    env.razorpayKeySecret = 'rzp_test_local_secret_123456';
+    env.razorpayWebhookSecret = 'rzp_test_webhook_secret_123456';
+  });
+
   afterAll(async () => {
+    setRazorpayOrderCreator(undefined);
     env.razorpayKeyId = origKeyId;
     env.razorpayKeySecret = origKeySecret;
     env.razorpayWebhookSecret = origWebhookSecret;
@@ -392,5 +413,252 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
         estimatedDaysMax: 2,
       });
     expect(adminCreate.status).toBe(201);
+  });
+
+  it('handles full Razorpay test lifecycle: create-order, modal cancel, failure, retry, invalid signature protection, duplicate callbacks/webhooks & test-mode guard', async () => {
+    // Restore clean cart & inventory state for user1 (inventory has 3 stock, 3 reserved from concurrent test; release by resetting test inventory)
+    await prisma.inventory.update({
+      where: { id: inventoryId },
+      data: { currentStock: 5, reservedStock: 0 },
+    });
+    await prisma.cartItem.deleteMany({ where: { cart: { userId: user1Id } } });
+
+    env.razorpayKeyId = 'rzp_test_local_key';
+    env.razorpayKeySecret = 'rzp_test_local_secret_123456';
+    env.razorpayWebhookSecret = 'rzp_test_webhook_secret_123456';
+
+    // Config exposes public key only & rejects live keys
+    const cfgOk = await request(app).get('/api/checkout/config');
+    expect(cfgOk.status).toBe(200);
+    expect(cfgOk.body.razorpayConfigured).toBe(true);
+    expect(cfgOk.body.razorpayMode).toBe('test');
+    expect(cfgOk.body.razorpayKeyId).toBe('rzp_test_local_key');
+    expect(JSON.stringify(cfgOk.body)).not.toContain('rzp_test_local_secret');
+
+    env.razorpayKeyId = 'rzp_live_blocked';
+    const cfgLive = await request(app).get('/api/checkout/config');
+    expect(cfgLive.status).toBe(200);
+    expect(cfgLive.body.razorpayConfigured).toBe(false);
+    env.razorpayKeyId = 'rzp_test_local_key';
+
+    let rzpCounter = 0;
+    let lastRequestedAmountPaise = 0;
+    setRazorpayOrderCreator(async (params) => {
+      rzpCounter += 1;
+      lastRequestedAmountPaise = params.amountPaise;
+      return { id: `order_rzp_mock_${rzpCounter}_${Date.now()}` };
+    });
+
+    await request(app)
+      .post('/api/cart/items')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({ productId, variantId, quantity: 1 });
+
+    // 1. Create order on backend (server computes 2000 + 49 = 2049 INR -> 204900 paise)
+    const idempKey = `rzp-flow-${Date.now()}`;
+    const createRes = await request(app)
+      .post('/api/checkout/razorpay/create-order')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({
+        addressId: addrChennaiId,
+        idempotencyKey: idempKey,
+        totalAmount: 1, // tampered frontend value must be ignored by backend
+      });
+    expect(createRes.status).toBe(201);
+    expect(createRes.body.amountPaise).toBe(204900);
+    expect(lastRequestedAmountPaise).toBe(204900);
+    const { orderId, razorpayOrderId: rzpOrder1 } = createRes.body;
+
+    // Duplicate create-order with same idempotencyKey reuses pending order without creating duplicate
+    const dupCreate = await request(app)
+      .post('/api/checkout/razorpay/create-order')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({ addressId: addrChennaiId, idempotencyKey: idempKey });
+    expect(dupCreate.status).toBe(200);
+    expect(dupCreate.body.deduplicated).toBe(true);
+    expect(dupCreate.body.orderId).toBe(orderId);
+
+    // 2. Customer closes Razorpay checkout window (CANCELLED) -> stock untouched, cart intact
+    const cancelRes = await request(app)
+      .post('/api/checkout/razorpay/failure')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({
+        orderId,
+        razorpayOrderId: rzpOrder1,
+        outcome: 'CANCELLED',
+        reason: 'Customer closed Razorpay checkout window',
+      });
+    expect(cancelRes.status).toBe(200);
+    expect(cancelRes.body.paymentStatus).toBe('CANCELLED');
+
+    let invCheck = await prisma.inventory.findUniqueOrThrow({ where: { id: inventoryId } });
+    expect(invCheck.reservedStock).toBe(0);
+    let cartCheck = await request(app)
+      .get('/api/cart')
+      .set('Authorization', `Bearer ${token1}`);
+    expect(cartCheck.body.cart.totalCount).toBe(1);
+
+    // 3. Customer retries payment -> reuses SAME orderId with a NEW razorpayOrderId
+    const retry1 = await request(app)
+      .post('/api/checkout/razorpay/retry')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({ orderId });
+    expect(retry1.status).toBe(201);
+    expect(retry1.body.orderId).toBe(orderId);
+    const rzpOrder2 = retry1.body.razorpayOrderId;
+    expect(rzpOrder2).not.toBe(rzpOrder1);
+
+    // 4. Failed test payment -> marks FAILED, stock still untouched
+    const failRes = await request(app)
+      .post('/api/checkout/razorpay/failure')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({
+        orderId,
+        razorpayOrderId: rzpOrder2,
+        outcome: 'FAILED',
+        reason: 'Card authentication failed',
+      });
+    expect(failRes.status).toBe(200);
+    expect(failRes.body.paymentStatus).toBe('FAILED');
+    invCheck = await prisma.inventory.findUniqueOrThrow({ where: { id: inventoryId } });
+    expect(invCheck.reservedStock).toBe(0);
+
+    // 5. Customer retries again -> third Razorpay order, invalid signature rejected, then valid signature succeeds
+    const retry2 = await request(app)
+      .post('/api/checkout/razorpay/retry')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({ orderId });
+    expect(retry2.status).toBe(201);
+    const rzpOrder3 = retry2.body.razorpayOrderId;
+    const rzpPay3 = `pay_rzp_ok_${Date.now()}`;
+
+    const badSig = await request(app)
+      .post('/api/checkout/razorpay/verify')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({
+        orderId,
+        razorpayOrderId: rzpOrder3,
+        razorpayPaymentId: rzpPay3,
+        razorpaySignature: 'invalid_sig_000',
+      });
+    expect(badSig.status).toBe(400);
+    invCheck = await prisma.inventory.findUniqueOrThrow({ where: { id: inventoryId } });
+    expect(invCheck.reservedStock).toBe(0);
+
+    // Retry once more and complete with valid HMAC-SHA256 signature
+    const retry3 = await request(app)
+      .post('/api/checkout/razorpay/retry')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({ orderId });
+    expect(retry3.status).toBe(201);
+    const rzpOrder4 = retry3.body.razorpayOrderId;
+    const rzpPay4 = `pay_rzp_final_${Date.now()}`;
+    const validSig = signHmac(`${rzpOrder4}|${rzpPay4}`, env.razorpayKeySecret);
+
+    const okVerify = await request(app)
+      .post('/api/checkout/razorpay/verify')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({
+        orderId,
+        razorpayOrderId: rzpOrder4,
+        razorpayPaymentId: rzpPay4,
+        razorpaySignature: validSig,
+      });
+    expect(okVerify.status).toBe(200);
+    expect(okVerify.body.alreadyProcessed).toBe(false);
+    expect(okVerify.body.order.status).toBe('CONFIRMED');
+    expect(okVerify.body.order.paymentStatus).toBe('PAID');
+
+    invCheck = await prisma.inventory.findUniqueOrThrow({ where: { id: inventoryId } });
+    expect(invCheck.reservedStock).toBe(1);
+    cartCheck = await request(app)
+      .get('/api/cart')
+      .set('Authorization', `Bearer ${token1}`);
+    expect(cartCheck.body.cart.totalCount).toBe(0);
+
+    // 6. Duplicate payment callback & tampered verify after PAID must NOT double-reserve or downgrade PAID
+    const dupVerify = await request(app)
+      .post('/api/checkout/razorpay/verify')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({
+        orderId,
+        razorpayOrderId: rzpOrder4,
+        razorpayPaymentId: rzpPay4,
+        razorpaySignature: validSig,
+      });
+    expect(dupVerify.status).toBe(200);
+    expect(dupVerify.body.alreadyProcessed).toBe(true);
+
+    const badAfterPaid = await request(app)
+      .post('/api/checkout/razorpay/verify')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({
+        orderId,
+        razorpayOrderId: rzpOrder4,
+        razorpayPaymentId: rzpPay4,
+        razorpaySignature: 'tampered_after_paid',
+      });
+    expect(badAfterPaid.status).toBe(200);
+    expect(badAfterPaid.body.alreadyProcessed).toBe(true);
+
+    // 7. Duplicate webhook events & invalid webhook signature
+    const evtId = `evt_dup_${Date.now()}`;
+    const whPayload = JSON.stringify({
+      event: 'payment.captured',
+      payload: {
+        payment: {
+          entity: { id: rzpPay4, order_id: rzpOrder4, amount: 204900, currency: 'INR' },
+        },
+      },
+    });
+    const whSig = signHmac(whPayload, env.razorpayWebhookSecret);
+
+    const whBadSig = await request(app)
+      .post('/api/checkout/razorpay/webhook')
+      .set('Content-Type', 'application/json')
+      .set('x-razorpay-signature', 'bad_webhook_sig')
+      .send(whPayload);
+    expect(whBadSig.status).toBe(400);
+
+    const wh1 = await request(app)
+      .post('/api/checkout/razorpay/webhook')
+      .set('Content-Type', 'application/json')
+      .set('x-razorpay-signature', whSig)
+      .set('x-razorpay-event-id', evtId)
+      .send(whPayload);
+    expect(wh1.status).toBe(200);
+
+    const wh2 = await request(app)
+      .post('/api/checkout/razorpay/webhook')
+      .set('Content-Type', 'application/json')
+      .set('x-razorpay-signature', whSig)
+      .set('x-razorpay-event-id', evtId)
+      .send(whPayload);
+    expect(wh2.status).toBe(200);
+
+    // Delayed payment.failed webhook on earlier attempt rzpOrder1 must NOT mark PAID order as FAILED
+    const lateFailPayload = JSON.stringify({
+      event: 'payment.failed',
+      payload: {
+        payment: {
+          entity: { id: 'pay_late_fail', order_id: rzpOrder1, error_description: 'Late webhook' },
+        },
+      },
+    });
+    const lateFailSig = signHmac(lateFailPayload, env.razorpayWebhookSecret);
+    const whLateFail = await request(app)
+      .post('/api/checkout/razorpay/webhook')
+      .set('Content-Type', 'application/json')
+      .set('x-razorpay-signature', lateFailSig)
+      .set('x-razorpay-event-id', `evt_late_fail_${Date.now()}`)
+      .send(lateFailPayload);
+    expect(whLateFail.status).toBe(200);
+
+    const persistedOrder = await prisma.order.findUniqueOrThrow({ where: { id: orderId } });
+    expect(persistedOrder.paymentStatus).toBe('PAID');
+    expect(persistedOrder.status).toBe('CONFIRMED');
+
+    invCheck = await prisma.inventory.findUniqueOrThrow({ where: { id: inventoryId } });
+    expect(invCheck.reservedStock).toBe(1);
   });
 });

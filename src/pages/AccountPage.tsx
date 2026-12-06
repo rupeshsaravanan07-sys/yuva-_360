@@ -440,30 +440,34 @@ export const AccountPage: React.FC = () => {
                     <Link to={`/order-confirmation/${ord.id}`} className="flex-1">
                       <p className="font-mono-label text-xs text-[#C8FF00]">{ord.orderNumber}</p>
                       <p className="mt-1 text-sm font-semibold text-white">
-                        {ord.status} · {ord.paymentMethod}
+                        {ord.status} · {ord.paymentMethod} ({ord.paymentStatus})
                       </p>
                       <p className="mt-0.5 text-xs text-zinc-500">
                         {new Date(ord.createdAt).toLocaleDateString('en-IN')} ·{' '}
                         <span className="text-zinc-300 underline">
                           {['DELIVERED', 'RETURN_REQUESTED'].includes(ord.status)
                             ? 'Details / Request Return'
-                            : 'View Order Details'}
+                            : ord.paymentMethod === 'RAZORPAY' && ord.paymentStatus !== 'PAID'
+                              ? 'View / Retry Payment'
+                              : 'View Order Details'}
                         </span>
                       </p>
                     </Link>
                     <div className="flex items-center gap-4">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          downloadAuthenticatedPdf(
-                            `/api/orders/${ord.id}/invoice/pdf`,
-                            `${ord.invoice?.invoiceNumber || ord.orderNumber}.pdf`,
-                          )
-                        }
-                        className="inline-flex items-center gap-1.5 rounded-full border border-white/15 px-3.5 py-2 text-[11px] font-bold text-zinc-200 uppercase hover:border-[#C8FF00] hover:text-[#C8FF00]"
-                      >
-                        <FileDown className="h-3.5 w-3.5" /> Invoice
-                      </button>
+                      {(ord.invoice || ord.paymentStatus === 'PAID' || ord.paymentMethod === 'COD') && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadAuthenticatedPdf(
+                              `/api/orders/${ord.id}/invoice/pdf`,
+                              `${ord.invoice?.invoiceNumber || ord.orderNumber}.pdf`,
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-full border border-white/15 px-3.5 py-2 text-[11px] font-bold text-zinc-200 uppercase hover:border-[#C8FF00] hover:text-[#C8FF00]"
+                        >
+                          <FileDown className="h-3.5 w-3.5" /> Invoice
+                        </button>
+                      )}
                       <div className="text-right">
                         <p className="text-lg font-bold tabular-nums text-white">
                           {formatINR(ord.totalAmount)}

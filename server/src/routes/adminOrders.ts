@@ -71,7 +71,10 @@ router.get('/dashboard', async (_req, res) => {
   ]);
 
   const activeSalesOrders = orders.filter(
-    (o) => o.status !== 'CANCELLED' && o.paymentStatus !== 'FAILED',
+    (o) =>
+      o.status !== 'CANCELLED' &&
+      o.paymentStatus !== 'FAILED' &&
+      o.paymentStatus !== 'CANCELLED',
   );
   const todaysOrders = orders.filter((o) => o.createdAt >= startOfToday);
   const todaysSalesOrders = activeSalesOrders.filter((o) => o.createdAt >= startOfToday);
@@ -352,7 +355,10 @@ router.post('/whatsapp-logs/:id/retry', async (req, res) => {
 // GET /api/admin/reports
 router.get('/reports', async (_req, res) => {
   const orders = await prisma.order.findMany({
-    where: { status: { not: 'CANCELLED' }, paymentStatus: { not: 'FAILED' } },
+    where: {
+      status: { not: 'CANCELLED' },
+      paymentStatus: { notIn: ['FAILED', 'CANCELLED'] },
+    },
     include: {
       items: {
         include: {

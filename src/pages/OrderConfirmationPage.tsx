@@ -12,8 +12,10 @@ import {
   Upload,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useCart } from '../context/CartContext';
 import { formatINR } from '../utils/format';
 import { downloadAuthenticatedPdf } from '../utils/downloadPdf';
+import { launchRazorpayCheckoutModal } from '../utils/razorpayCheckout';
 
 interface ReturnRequestDetail {
   id: string;
@@ -89,11 +91,14 @@ interface OrderDetail {
 export const OrderConfirmationPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const { user, loading: authLoading } = useAuth();
+  const { clearCart } = useCart();
   const [order, setOrder] = useState<OrderDetail | null>(null);
   const [policy, setPolicy] = useState<PolicyBanner | null>(null);
   const [catalogOptions, setCatalogOptions] = useState<ReplacementProductOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [retryingPayment, setRetryingPayment] = useState(false);
+  const [paymentFeedback, setPaymentFeedback] = useState<string | null>(null);
 
   const [retItemId, setRetItemId] = useState('');
   const [retType, setRetType] = useState<'REFUND' | 'EXCHANGE'>('REFUND');
@@ -198,6 +203,61 @@ export const OrderConfirmationPage: React.FC = () => {
     }
   };
 
+  const handleRetryRazorpay = async () => {
+    if (!order || !user) return;
+    setPaymentFeedback(null);
+    setRetryingPayment(true);
+    try {
+      const res = await fetch('/api/checkout/razorpay/retry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ orderId: order.id }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setPaymentFeedback(data.error || 'Unable to initiate Razorpay retry.');
+        setRetryingPayment(false);
+        return;
+      }
+
+      await launchRazorpayCheckoutModal({
+        session: {
+          orderId: data.orderId,
+          orderNumber: data.orderNumber,
+          razorpayOrderId: data.razorpayOrderId,
+          amountPaise: data.amountPaise,
+          currency: data.currency,
+          razorpayKeyId: data.razorpayKeyId,
+        },
+        prefill: {
+          name: user.fullName,
+          email: user.email || undefined,
+          contact: user.phone || undefined,
+        },
+        onVerified: async () => {
+          clearCart();
+          setPaymentFeedback('Payment verified! Order confirmed and stock reserved.');
+          setRetryingPayment(false);
+          await loadOrderData();
+        },
+        onFailed: async (msg) => {
+          setPaymentFeedback(msg);
+          setRetryingPayment(false);
+          await loadOrderData();
+        },
+        onCancelled: async (msg) => {
+          setPaymentFeedback(msg);
+          setRetryingPayment(false);
+          await loadOrderData();
+        },
+      });
+    } catch (err) {
+      setPaymentFeedback(err instanceof Error ? err.message : 'Unable to retry payment.');
+      setRetryingPayment(false);
+    }
+  };
+
   if (authLoading) return null;
   if (!user) return <Navigate to="/login" replace />;
 
@@ -238,14 +298,33 @@ export const OrderConfirmationPage: React.FC = () => {
     addr = {};
   }
 
+  const isUnpaidRazorpay =
+    order.paymentMethod === 'RAZORPAY' &&
+    order.paymentStatus !== 'PAID' &&
+    order.paymentStatus !== 'REFUNDED' &&
+    order.status !== 'CANCELLED';
+
+  const statusBadge =
+    order.status === 'CANCELLED'
+      ? { label: 'Order Cancelled', tone: 'bg-red-500/15 text-red-300', icon: AlertTriangle }
+      : order.paymentStatus === 'FAILED'
+        ? { label: 'Payment Failed', tone: 'bg-red-500/15 text-red-300', icon: AlertTriangle }
+        : order.paymentStatus === 'CANCELLED'
+          ? { label: 'Payment Cancelled', tone: 'bg-amber-500/15 text-amber-300', icon: AlertTriangle }
+          : order.paymentStatus === 'PENDING'
+            ? { label: 'Payment Pending', tone: 'bg-amber-500/15 text-amber-300', icon: AlertTriangle }
+            : { label: 'Order Confirmed', tone: 'bg-emerald-500/15 text-emerald-300', icon: CheckCircle2 };
+
+  const StatusIcon = statusBadge.icon;
+
   return (
     <div className="min-h-screen bg-[#050507] pt-28 pb-24">
       <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">
         <div className="arena-card rounded-3xl p-7 sm:p-10">
           <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/10 pb-6">
             <div>
-              <div className="inline-flex items-center gap-2 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-semibold text-emerald-300">
-                <CheckCircle2 className="h-4 w-4" /> Order Confirmed
+              <div className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold ${statusBadge.tone}`}>
+                <StatusIcon className="h-4 w-4" /> {statusBadge.label}
               </div>
               <h1 className="mt-3 font-display text-4xl font-extrabold text-white uppercase sm:text-5xl">
                 {order.orderNumber}
@@ -264,6 +343,37 @@ export const OrderConfirmationPage: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {isUnpaidRazorpay && (
+            <div className="mt-6 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-100">
+              <div>
+                <p className="font-bold uppercase">
+                  {order.paymentStatus === 'FAILED'
+                    ? 'Online Payment Not Completed'
+                    : order.paymentStatus === 'CANCELLED'
+                      ? 'Checkout Window Was Closed'
+                      : 'Awaiting Payment Verification'}
+                </p>
+                <p className="mt-1 text-amber-200/80">
+                  Stock has not been reserved yet. Retry Razorpay payment to confirm this order.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={retryingPayment}
+                onClick={handleRetryRazorpay}
+                className="rounded-full bg-[#C8FF00] px-5 py-2.5 text-xs font-extrabold text-black uppercase hover:bg-[#d8ff4d] disabled:opacity-50"
+              >
+                {retryingPayment ? 'Opening Razorpay...' : 'Retry Razorpay Payment'}
+              </button>
+            </div>
+          )}
+
+          {paymentFeedback && (
+            <div className="mt-4 rounded-xl border border-[#C8FF00]/30 bg-[#C8FF00]/10 px-4 py-2.5 text-xs text-[#C8FF00]">
+              {paymentFeedback}
+            </div>
+          )}
 
           <div className="mt-6 grid grid-cols-1 gap-6 md:grid-cols-2">
             <div className="rounded-2xl border border-white/10 bg-black/40 p-5 text-xs">
@@ -522,18 +632,20 @@ export const OrderConfirmationPage: React.FC = () => {
 
           <div className="mt-8 flex flex-wrap justify-between gap-4 border-t border-white/10 pt-6">
             <div className="flex flex-wrap gap-3">
-              <button
-                type="button"
-                onClick={() =>
-                  downloadAuthenticatedPdf(
-                    `/api/orders/${order.id}/invoice/pdf`,
-                    `${order.invoice?.invoiceNumber || order.orderNumber}.pdf`,
-                  )
-                }
-                className="inline-flex items-center gap-2 rounded-full border border-[#C8FF00]/40 bg-[#C8FF00]/10 px-5 py-3 text-xs font-bold tracking-wider text-[#C8FF00] uppercase hover:bg-[#C8FF00]/20"
-              >
-                <FileDown className="h-4 w-4" /> Download Invoice (PDF)
-              </button>
+              {(order.invoice || order.paymentStatus === 'PAID' || order.paymentMethod === 'COD') && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadAuthenticatedPdf(
+                      `/api/orders/${order.id}/invoice/pdf`,
+                      `${order.invoice?.invoiceNumber || order.orderNumber}.pdf`,
+                    )
+                  }
+                  className="inline-flex items-center gap-2 rounded-full border border-[#C8FF00]/40 bg-[#C8FF00]/10 px-5 py-3 text-xs font-bold tracking-wider text-[#C8FF00] uppercase hover:bg-[#C8FF00]/20"
+                >
+                  <FileDown className="h-4 w-4" /> Download Invoice (PDF)
+                </button>
+              )}
               <Link
                 to="/account"
                 className="rounded-full border border-white/20 px-6 py-3 text-xs font-bold tracking-wider text-white uppercase hover:border-[#C8FF00]"
