@@ -6,7 +6,12 @@ interface BrandLogoProps {
 }
 
 export const BrandLogo: React.FC<BrandLogoProps> = ({ subtitle, size = 'md' }) => {
-  const iconSize = size === 'sm' ? 20 : size === 'lg' ? 30 : 24;
+  const badgeClass =
+    size === 'sm'
+      ? 'h-9 w-9'
+      : size === 'lg'
+        ? 'h-14 w-14'
+        : 'h-11 w-11';
   const textClass =
     size === 'sm'
       ? 'text-lg'
@@ -16,21 +21,11 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({ subtitle, size = 'md' }) =
 
   return (
     <span className="inline-flex items-center gap-2.5">
-      <svg
-        width={iconSize}
-        height={iconSize}
-        viewBox="0 0 32 32"
-        fill="none"
-        aria-hidden="true"
-        className="shrink-0 text-[#C8FF00]"
-      >
-        <circle cx="16" cy="16" r="14" stroke="currentColor" strokeWidth="2.4" strokeDasharray="68 12" />
-        <path
-          d="M10.5 9.5L16 17.2L21.5 9.5H24.8L17.4 19.6V24.5H14.6V19.6L7.2 9.5H10.5Z"
-          fill="#FFFFFF"
-        />
-        <circle cx="24.5" cy="7.5" r="2.2" fill="currentColor" />
-      </svg>
+      <img
+        src="/images/yuva360-logo.jpg"
+        alt="Yuva360 Sports Turf Logo"
+        className={`${badgeClass} shrink-0 rounded-full object-cover ring-1 ring-[#C8FF00]/40`}
+      />
       <span className="flex flex-col leading-none">
         <span className={`font-display font-extrabold tracking-[0.12em] text-white uppercase ${textClass}`}>
           YUVA<span className="text-[#C8FF00]">360</span>{' '}

@@ -411,8 +411,47 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
         deliveryCharge: 40,
         estimatedDaysMin: 1,
         estimatedDaysMax: 2,
+        codAvailable: true,
       });
     expect(adminCreate.status).toBe(201);
+
+    // Disable COD (No) first, then edit only deliveryCharge — codAvailable must remain false in DB
+    const disableCod = await request(app)
+      .patch('/api/admin/pincodes/600999')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ codAvailable: false });
+    expect(disableCod.status).toBe(200);
+    expect(disableCod.body.pincode.codAvailable).toBe(false);
+
+    const updateChargeOnly = await request(app)
+      .patch('/api/admin/pincodes/600999')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ deliveryCharge: 125 });
+    expect(updateChargeOnly.status).toBe(200);
+    expect(updateChargeOnly.body.pincode.deliveryCharge).toBe(125);
+    expect(updateChargeOnly.body.pincode.codAvailable).toBe(false);
+
+    // Verify public PIN lookup returns updated charge and COD=false from SQLite DB
+    const lookup = await request(app).get('/api/pincodes/600999');
+    expect(lookup.status).toBe(200);
+    expect(lookup.body.rate.deliveryCharge).toBe(125);
+    expect(lookup.body.rate.codAvailable).toBe(false);
+
+    // Bulk update charge + re-enable COD
+    const bulkRes = await request(app)
+      .patch('/api/admin/pincodes/bulk')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        pincodes: ['600999'],
+        deliveryCharge: 75,
+        codAvailable: true,
+      });
+    expect(bulkRes.status).toBe(200);
+    expect(bulkRes.body.updatedCount).toBe(1);
+
+    const dbRow = await prisma.deliveryPincodeRate.findUniqueOrThrow({ where: { pincode: '600999' } });
+    expect(dbRow.deliveryCharge).toBe(75);
+    expect(dbRow.codAvailable).toBe(true);
   });
 
   it('handles full Razorpay test lifecycle: create-order, modal cancel, failure, retry, invalid signature protection, duplicate callbacks/webhooks & test-mode guard', async () => {

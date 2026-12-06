@@ -20,6 +20,7 @@ import { BrandLogo } from '../../components/BrandLogo';
 import { AdminCategory, AdminProduct, AdminProductsTab } from './AdminProductsTab';
 import { AdminInventoryRow, AdminInventoryTab } from './AdminInventoryTab';
 import { AdminOrder, AdminOrdersTab } from './AdminOrdersTab';
+import { AdminPincodesTab, PinRateRow } from './AdminPincodesTab';
 import { AdminReturnRow, AdminReturnsTab, ReturnPolicyData } from './AdminReturnsTab';
 
 type AdminTab =
@@ -62,17 +63,6 @@ interface ReportsData {
   categorySales: Array<{ category: string; qty: number; revenue: number }>;
   bestSellingProducts: Array<{ productId: string; name: string; qty: number; revenue: number }>;
   paymentMethodBreakdown: Array<{ method: string; count: number; amount: number }>;
-}
-
-interface PinRateRow {
-  pincode: string;
-  district: string;
-  area: string;
-  deliveryCharge: number;
-  estimatedDaysMin: number;
-  estimatedDaysMax: number;
-  codAvailable: boolean;
-  serviceable: boolean;
 }
 
 interface CustomerRow {
@@ -121,14 +111,6 @@ export const AdminDashboardPage: React.FC = () => {
   const [waStatusMsg, setWaStatusMsg] = useState<string | null>(null);
   const [returnPolicy, setReturnPolicy] = useState<ReturnPolicyData | null>(null);
   const [returnRows, setReturnRows] = useState<AdminReturnRow[]>([]);
-
-  // PIN add form
-  const [pinCode, setPinCode] = useState('');
-  const [pinDistrict, setPinDistrict] = useState('');
-  const [pinArea, setPinArea] = useState('');
-  const [pinCharge, setPinCharge] = useState('59');
-  const [pinErr, setPinErr] = useState<string | null>(null);
-  const [pinSearch, setPinSearch] = useState('');
 
   const loadAll = useCallback(async () => {
     const [dRes, pRes, cRes, iRes, oRes, pinRes, rRes, cuRes, waRes, polRes, retRes] =
@@ -194,45 +176,6 @@ export const AdminDashboardPage: React.FC = () => {
   const handleLogout = async () => {
     await fetch('/api/admin/auth/logout', { method: 'POST', credentials: 'include' });
     navigate('/admin/login');
-  };
-
-  const handleAddPin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPinErr(null);
-    const res = await fetch('/api/admin/pincodes', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({
-        pincode: pinCode,
-        district: pinDistrict,
-        area: pinArea,
-        deliveryCharge: Number(pinCharge),
-        estimatedDaysMin: 1,
-        estimatedDaysMax: 3,
-        codAvailable: true,
-        serviceable: true,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setPinErr(data.details?.[0]?.message || data.error || 'Failed to add PIN.');
-      return;
-    }
-    setPinCode('');
-    setPinDistrict('');
-    setPinArea('');
-    await loadAll();
-  };
-
-  const togglePinCod = async (row: PinRateRow) => {
-    await fetch(`/api/admin/pincodes/${row.pincode}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({ codAvailable: !row.codAvailable }),
-    });
-    await loadAll();
   };
 
   const handleRetryLog = async (logId: string) => {
@@ -395,120 +338,9 @@ export const AdminDashboardPage: React.FC = () => {
             <AdminReturnsTab policy={returnPolicy} returns={returnRows} onRefresh={loadAll} />
           )}
 
-          {tab === 'delivery' && (() => {
-            const q = pinSearch.trim().toLowerCase();
-            const matchingPins = q
-              ? pincodes.filter(
-                  (p) =>
-                    p.pincode.includes(q) ||
-                    p.district.toLowerCase().includes(q) ||
-                    p.area.toLowerCase().includes(q),
-                )
-              : pincodes;
-            const visiblePins = matchingPins.slice(0, 80);
-            return (
-              <div className="space-y-8">
-                <div>
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <h2 className="text-xl font-bold text-white">
-                      Tamil Nadu PIN Code Rates ({pincodes.length})
-                    </h2>
-                    <input
-                      type="search"
-                      value={pinSearch}
-                      onChange={(e) => setPinSearch(e.target.value)}
-                      placeholder="Search PIN, district, or post office..."
-                      className="w-full rounded-xl border border-white/15 bg-black/40 px-3.5 py-2 text-xs text-white sm:w-72"
-                    />
-                  </div>
-                  <form onSubmit={handleAddPin} className="mt-4 rounded-2xl border border-white/10 bg-[#0e1017] p-5">
-                    {pinErr && <p className="mb-2 text-xs text-red-400">{pinErr}</p>}
-                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-                      <input
-                        type="text"
-                        required
-                        value={pinCode}
-                        onChange={(e) => setPinCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                        placeholder="6-digit TN PIN"
-                        className="rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white"
-                      />
-                      <input
-                        type="text"
-                        required
-                        value={pinDistrict}
-                        onChange={(e) => setPinDistrict(e.target.value)}
-                        placeholder="District"
-                        className="rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white"
-                      />
-                      <input
-                        type="text"
-                        required
-                        value={pinArea}
-                        onChange={(e) => setPinArea(e.target.value)}
-                        placeholder="Area"
-                        className="rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white"
-                      />
-                      <input
-                        type="number"
-                        required
-                        min={0}
-                        value={pinCharge}
-                        onChange={(e) => setPinCharge(e.target.value)}
-                        placeholder="Charge ₹"
-                        className="rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs text-white"
-                      />
-                      <button
-                        type="submit"
-                        className="rounded-xl bg-[#C8FF00] px-4 py-2 text-xs font-bold text-black uppercase"
-                      >
-                        Add PIN
-                      </button>
-                    </div>
-                  </form>
-
-                  <p className="mt-4 text-[11px] text-zinc-400">
-                    Showing {visiblePins.length} of {matchingPins.length} matching PIN codes
-                    {matchingPins.length > visiblePins.length ? ' (type above to filter further)' : ''}.
-                  </p>
-
-                  <div className="mt-2 overflow-x-auto rounded-2xl border border-white/10 bg-[#0e1017]">
-                    <table className="w-full text-left text-xs">
-                      <thead className="border-b border-white/10 bg-black/40 text-zinc-400 uppercase">
-                        <tr>
-                          <th className="px-4 py-2.5">PIN</th>
-                          <th className="px-4 py-2.5">District / Area</th>
-                          <th className="px-4 py-2.5">Charge</th>
-                          <th className="px-4 py-2.5">ETA</th>
-                          <th className="px-4 py-2.5">COD</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-white/10">
-                        {visiblePins.map((p) => (
-                          <tr key={p.pincode}>
-                            <td className="px-4 py-2.5 font-mono text-[#C8FF00]">{p.pincode}</td>
-                            <td className="px-4 py-2.5 text-white">{p.district} — {p.area}</td>
-                            <td className="px-4 py-2.5 tabular-nums text-white">{formatINR(p.deliveryCharge)}</td>
-                            <td className="px-4 py-2.5 text-zinc-400">{p.estimatedDaysMin}–{p.estimatedDaysMax} days</td>
-                            <td className="px-4 py-2.5">
-                              <button
-                                type="button"
-                                onClick={() => togglePinCod(p)}
-                                className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
-                                  p.codAvailable ? 'bg-emerald-500/20 text-emerald-300' : 'bg-zinc-700/40 text-zinc-400'
-                                }`}
-                              >
-                                {p.codAvailable ? 'COD Enabled' : 'Prepaid Only'}
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </div>
-            );
-          })()}
+          {tab === 'delivery' && (
+            <AdminPincodesTab pincodes={pincodes} onRefresh={loadAll} />
+          )}
 
           {tab === 'reports' && reports && (
             <div className="space-y-6">

@@ -168,14 +168,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode }) => {
           </Link>
         </div>
         <span className="font-mono-label text-[11px] tracking-[0.22em] text-[#C8FF00] uppercase">
-          // Mobile OTP Access
+          // WhatsApp OTP Access
         </span>
         <h1 className="mt-2 font-display text-4xl font-extrabold tracking-tight text-white uppercase">
           {!useEmailFallback
             ? otpStep === 'phone'
               ? mode === 'register'
-                ? 'Join With Mobile'
-                : 'Sign In With Phone'
+                ? 'Join With WhatsApp'
+                : 'Sign In With WhatsApp'
               : 'Enter OTP'
             : mode === 'forgot'
               ? 'Forgot Password'
@@ -186,8 +186,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode }) => {
         <p className="mt-2 text-xs leading-relaxed text-zinc-400">
           {!useEmailFallback
             ? otpStep === 'phone'
-              ? 'Enter your 10-digit mobile number to receive a 6-digit verification OTP.'
-              : `Verify the 6-digit code for +91 ${phone} to access your account & orders.`
+              ? 'Enter your 10-digit WhatsApp number to receive a 6-digit verification OTP.'
+              : `Verify the 6-digit code sent to WhatsApp +91 ${phone} to access your account & orders.`
             : mode === 'forgot'
               ? 'Enter your registered email to issue a password reset token.'
               : mode === 'reset'
@@ -242,7 +242,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode }) => {
           otpStep === 'phone' ? (
             <form onSubmit={handleRequestOtp} className="mt-6 space-y-4">
               <label className="block">
-                <span className="text-xs font-medium text-zinc-300">Mobile Number (India +91)</span>
+                <span className="text-xs font-medium text-zinc-300">WhatsApp Number (India +91)</span>
                 <div className="relative mt-1.5 flex items-center">
                   <Phone className="pointer-events-none absolute top-1/2 left-4 h-4 w-4 -translate-y-1/2 text-zinc-500" />
                   <span className="pointer-events-none absolute top-1/2 left-10 -translate-y-1/2 text-sm font-semibold text-zinc-400">
@@ -267,7 +267,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode }) => {
                 disabled={submitting || phone.length !== 10}
                 className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#C8FF00] px-6 py-3.5 text-xs font-extrabold tracking-wider text-black uppercase transition hover:bg-[#d8ff4d] disabled:opacity-60"
               >
-                {submitting ? 'Sending OTP...' : 'Send 6-Digit OTP'}
+                {submitting ? 'Sending OTP...' : 'Send WhatsApp OTP'}
                 <ArrowRight className="h-4 w-4" />
               </button>
             </form>

@@ -1,12 +1,12 @@
 // Prisma Schema — Phase 2 Sports E-Commerce Architecture (All 22 Core Tables)
-// Local dev uses SQLite (`file:./dev.db`); switch `provider` to "postgresql" in Phase 8 production.
+// PostgreSQL database (Neon Cloud PostgreSQL).
 
 generator client {
   provider = "prisma-client-js"
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
