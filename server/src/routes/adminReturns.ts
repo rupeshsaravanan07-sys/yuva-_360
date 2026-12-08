@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import Razorpay from 'razorpay';
 import { z } from 'zod';
-import { env, isRazorpayConfigured } from '../config/env';
+import { env, getRazorpayMode, isRazorpayConfigured } from '../config/env';
 import { prisma } from '../lib/prisma';
 import { requireAdminAuth } from '../middleware/auth';
 import { validateBody } from '../middleware/validate';
@@ -209,6 +209,13 @@ router.patch('/returns/:id/decision', validateBody(decisionSchema), async (req, 
       );
 
       if (ret.order.paymentMethod === 'RAZORPAY' && capturedPayment?.razorpayPaymentId) {
+        if (capturedPayment.razorpayMode !== getRazorpayMode()) {
+          res.status(409).json({
+            error: 'Payment was created in a different Razorpay mode; refund was not sent.',
+            code: 'RAZORPAY_MODE_MISMATCH',
+          });
+          return;
+        }
         if (!isRazorpayConfigured() && !customRefundExecutor) {
           await prisma.refund.create({
             data: {

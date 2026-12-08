@@ -83,6 +83,9 @@ export const CheckoutPage: React.FC = () => {
   const [quoteError, setQuoteError] = useState<string | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<'RAZORPAY' | 'COD'>('COD');
   const [razorpayConfigured, setRazorpayConfigured] = useState(false);
+  const [razorpayMode, setRazorpayMode] = useState<'test' | 'live' | 'unconfigured'>(
+    'unconfigured',
+  );
 
   const [addrFormOpen, setAddrFormOpen] = useState(false);
   const [addrForm, setAddrForm] = useState<DetailedAddressFormValues>({
@@ -114,6 +117,11 @@ export const CheckoutPage: React.FC = () => {
       if (cfgRes.ok) {
         const cfg = await cfgRes.json();
         setRazorpayConfigured(Boolean(cfg.razorpayConfigured));
+        setRazorpayMode(
+          cfg.razorpayConfigured && (cfg.razorpayMode === 'test' || cfg.razorpayMode === 'live')
+            ? cfg.razorpayMode
+            : 'unconfigured',
+        );
         if (cfg.razorpayConfigured) setPaymentMethod('RAZORPAY');
       }
       if (addrRes.ok) {
@@ -458,8 +466,10 @@ export const CheckoutPage: React.FC = () => {
                       </div>
                       <p className="mt-1 text-xs text-zinc-400">
                         {razorpayConfigured
-                          ? 'Instant server-side signature verification & atomic stock reservation.'
-                          : 'Awaiting merchant Razorpay API credentials (RAZORPAY_KEY_ID / SECRET).'}
+                          ? razorpayMode === 'live'
+                            ? 'Live Mode: real payments will be charged. Payment is verified securely before stock is reserved.'
+                            : 'Test Mode: test payments only. Payment is verified securely before stock is reserved.'
+                          : 'Razorpay is unavailable. Check the selected mode and server credentials.'}
                       </p>
                     </div>
                   </div>

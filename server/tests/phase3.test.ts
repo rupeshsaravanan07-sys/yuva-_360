@@ -34,6 +34,9 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
   const origKeyId = env.razorpayKeyId;
   const origKeySecret = env.razorpayKeySecret;
   const origWebhookSecret = env.razorpayWebhookSecret;
+  const origTestWebhookSecret = env.razorpayTestWebhookSecret;
+  const origMode = env.razorpayMode;
+  const origLiveWebhookSecret = env.razorpayLiveWebhookSecret;
 
   beforeAll(async () => {
     process.env.NODE_ENV = 'test';
@@ -54,7 +57,9 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
     // Configure test-only Razorpay secrets in memory for signature & webhook verification tests
     env.razorpayKeyId = 'rzp_test_local_key';
     env.razorpayKeySecret = 'rzp_test_local_secret_123456';
+    env.razorpayMode = 'test';
     env.razorpayWebhookSecret = 'rzp_test_webhook_secret_123456';
+    env.razorpayTestWebhookSecret = 'rzp_test_webhook_secret_123456';
 
     // Create 2 test customers
     const r1 = await request(app).post('/api/auth/register').send({
@@ -176,7 +181,9 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
     setRazorpayOrderCreator(undefined);
     env.razorpayKeyId = 'rzp_test_local_key';
     env.razorpayKeySecret = 'rzp_test_local_secret_123456';
+    env.razorpayMode = 'test';
     env.razorpayWebhookSecret = 'rzp_test_webhook_secret_123456';
+    env.razorpayTestWebhookSecret = 'rzp_test_webhook_secret_123456';
   });
 
   afterAll(async () => {
@@ -184,6 +191,9 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
     env.razorpayKeyId = origKeyId;
     env.razorpayKeySecret = origKeySecret;
     env.razorpayWebhookSecret = origWebhookSecret;
+    env.razorpayTestWebhookSecret = origTestWebhookSecret;
+    env.razorpayMode = origMode;
+    env.razorpayLiveWebhookSecret = origLiveWebhookSecret;
 
     await prisma.order.deleteMany({ where: { userId: { in: [user1Id, user2Id] } } }).catch(() => {});
     if (productId) await prisma.product.delete({ where: { id: productId } }).catch(() => {});
@@ -340,7 +350,16 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
     // Duplicate webhook payment.captured must be idempotent and NOT double-reserve stock
     const webhookBody = JSON.stringify({
       event: 'payment.captured',
-      payload: { payment: { entity: { id: rzpPaymentId, order_id: rzpOrderId } } },
+      payload: {
+        payment: {
+          entity: {
+            id: rzpPaymentId,
+            order_id: rzpOrderId,
+            amount: 204900,
+            currency: 'INR',
+          },
+        },
+      },
     });
     const webhookSig = signHmac(webhookBody, env.razorpayWebhookSecret);
     const wh1 = await request(app)
@@ -454,7 +473,7 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
     expect(dbRow.codAvailable).toBe(true);
   });
 
-  it('handles full Razorpay test lifecycle: create-order, modal cancel, failure, retry, invalid signature protection, duplicate callbacks/webhooks & test-mode guard', async () => {
+  it('handles Test Mode lifecycle and mock Live Mode checkout with safe webhook ordering', async () => {
     // Restore clean cart & inventory state for user1 (inventory has 3 stock, 3 reserved from concurrent test; release by resetting test inventory)
     await prisma.inventory.update({
       where: { id: inventoryId },
@@ -464,7 +483,9 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
 
     env.razorpayKeyId = 'rzp_test_local_key';
     env.razorpayKeySecret = 'rzp_test_local_secret_123456';
+    env.razorpayMode = 'test';
     env.razorpayWebhookSecret = 'rzp_test_webhook_secret_123456';
+    env.razorpayTestWebhookSecret = 'rzp_test_webhook_secret_123456';
 
     // Config exposes public key only & rejects live keys
     const cfgOk = await request(app).get('/api/checkout/config');
@@ -480,6 +501,18 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
     expect(cfgLive.body.razorpayConfigured).toBe(false);
     env.razorpayKeyId = 'rzp_test_local_key';
 
+    env.razorpayMode = 'live';
+    env.razorpayKeyId = 'rzp_live_local_key';
+    env.razorpayKeySecret = 'rzp_live_local_secret_123456';
+    const cfgLiveReady = await request(app).get('/api/checkout/config');
+    expect(cfgLiveReady.body.razorpayConfigured).toBe(true);
+    expect(cfgLiveReady.body.razorpayMode).toBe('live');
+    expect(cfgLiveReady.body.razorpayKeyId).toBe('rzp_live_local_key');
+    expect(JSON.stringify(cfgLiveReady.body)).not.toContain('rzp_live_local_secret');
+    env.razorpayMode = 'test';
+    env.razorpayKeyId = 'rzp_test_local_key';
+    env.razorpayKeySecret = 'rzp_test_local_secret_123456';
+
     let rzpCounter = 0;
     let lastRequestedAmountPaise = 0;
     setRazorpayOrderCreator(async (params) => {
@@ -488,6 +521,211 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
       return { id: `order_rzp_mock_${rzpCounter}_${Date.now()}` };
     });
 
+    const runLiveModeTest = async () => {
+      env.razorpayMode = 'live';
+      env.razorpayKeyId = 'rzp_live_local_key';
+      env.razorpayKeySecret = 'rzp_live_local_secret_123456';
+      env.razorpayLiveWebhookSecret = 'rzp_live_webhook_secret_123456';
+      await prisma.inventory.update({
+        where: { id: inventoryId },
+        data: { currentStock: 10, reservedStock: 0 },
+      });
+      await prisma.cartItem.deleteMany({ where: { cart: { userId: user1Id } } });
+
+      let orderSequence = 0;
+      setRazorpayOrderCreator(async () => ({ id: `order_live_mock_${++orderSequence}` }));
+      await request(app)
+        .post('/api/cart/items')
+        .set('Authorization', `Bearer ${token1}`)
+        .send({ productId, variantId, quantity: 1 });
+
+      const created = await request(app)
+        .post('/api/checkout/razorpay/create-order')
+        .set('Authorization', `Bearer ${token1}`)
+        .send({
+          addressId: addrChennaiId,
+          idempotencyKey: `live-mode-${Date.now()}-first`,
+        });
+      expect(created.status).toBe(201);
+      expect(created.body.razorpayKeyId).toBe('rzp_live_local_key');
+
+      env.razorpayMode = 'test';
+      env.razorpayKeyId = 'rzp_test_local_key';
+      env.razorpayKeySecret = 'rzp_test_local_secret_123456';
+      const crossModeVerify = await request(app)
+        .post('/api/checkout/razorpay/verify')
+        .set('Authorization', `Bearer ${token1}`)
+        .send({
+          orderId: created.body.orderId,
+          razorpayOrderId: created.body.razorpayOrderId,
+          razorpayPaymentId: 'pay_cross_mode',
+          razorpaySignature: 'not-a-valid-signature',
+        });
+      expect(crossModeVerify.status).toBe(409);
+      expect(crossModeVerify.body.code).toBe('RAZORPAY_MODE_MISMATCH');
+      env.razorpayMode = 'live';
+      env.razorpayKeyId = 'rzp_live_local_key';
+      env.razorpayKeySecret = 'rzp_live_local_secret_123456';
+
+      const failedByCustomer = await request(app)
+        .post('/api/checkout/razorpay/failure')
+        .set('Authorization', `Bearer ${token1}`)
+        .send({
+          orderId: created.body.orderId,
+          razorpayOrderId: created.body.razorpayOrderId,
+          outcome: 'FAILED',
+        });
+      expect(failedByCustomer.status).toBe(200);
+
+      const retry = await request(app)
+        .post('/api/checkout/razorpay/retry')
+        .set('Authorization', `Bearer ${token1}`)
+        .send({ orderId: created.body.orderId });
+      expect(retry.status).toBe(201);
+      expect(retry.body.razorpayKeyId).toBe('rzp_live_local_key');
+
+      const lateFailure = JSON.stringify({
+        event: 'payment.failed',
+        payload: {
+          payment: {
+            entity: {
+              id: 'pay_live_late_failure',
+              order_id: created.body.razorpayOrderId,
+              error_description: 'Late failure from superseded attempt',
+            },
+          },
+        },
+      });
+      const signWebhook = (body: string) =>
+        crypto.createHmac('sha256', env.razorpayLiveWebhookSecret).update(body).digest('hex');
+      const lateFailureEventId = `evt-live-late-${Date.now()}`;
+      const lateFailureResponse = await request(app)
+        .post('/api/checkout/razorpay/webhook')
+        .set('Content-Type', 'application/json')
+        .set('x-razorpay-signature', signWebhook(lateFailure))
+        .set('x-razorpay-event-id', lateFailureEventId)
+        .send(lateFailure);
+      expect(lateFailureResponse.status).toBe(200);
+      const duplicateLateFailure = await request(app)
+        .post('/api/checkout/razorpay/webhook')
+        .set('Content-Type', 'application/json')
+        .set('x-razorpay-signature', signWebhook(lateFailure))
+        .set('x-razorpay-event-id', lateFailureEventId)
+        .send(lateFailure);
+      expect(duplicateLateFailure.status).toBe(200);
+      expect(duplicateLateFailure.body.duplicate).toBe(true);
+      expect(
+        (await prisma.order.findUniqueOrThrow({ where: { id: created.body.orderId } })).paymentStatus,
+      ).toBe('PENDING');
+
+      const retryPayment = await prisma.payment.findUniqueOrThrow({
+        where: { razorpayOrderId: retry.body.razorpayOrderId },
+      });
+      const verifySignature = crypto
+        .createHmac('sha256', env.razorpayKeySecret)
+        .update(`${retry.body.razorpayOrderId}|pay_live_verified`)
+        .digest('hex');
+      const verified = await request(app)
+        .post('/api/checkout/razorpay/verify')
+        .set('Authorization', `Bearer ${token1}`)
+        .send({
+          orderId: created.body.orderId,
+          razorpayOrderId: retry.body.razorpayOrderId,
+          razorpayPaymentId: 'pay_live_verified',
+          razorpaySignature: verifySignature,
+        });
+      expect(verified.status).toBe(200);
+      expect(verified.body.order.paymentStatus).toBe('PAID');
+      expect(retryPayment.razorpayMode).toBe('live');
+
+      const paidEvent = JSON.stringify({
+        event: 'order.paid',
+        payload: {
+          payment: {
+            entity: {
+              id: 'pay_live_verified',
+              order_id: retry.body.razorpayOrderId,
+              amount: retry.body.amountPaise,
+              currency: 'INR',
+            },
+          },
+          order: { entity: { id: retry.body.razorpayOrderId } },
+        },
+      });
+      const eventId = `evt-live-paid-${Date.now()}`;
+      const postPaidEvent = () =>
+        request(app)
+          .post('/api/checkout/razorpay/webhook')
+          .set('Content-Type', 'application/json')
+          .set('x-razorpay-signature', signWebhook(paidEvent))
+          .set('x-razorpay-event-id', eventId)
+          .send(paidEvent);
+      expect((await postPaidEvent()).status).toBe(200);
+      expect((await postPaidEvent()).status).toBe(200);
+
+      const paidOrder = await prisma.order.findUniqueOrThrow({
+        where: { id: created.body.orderId },
+        include: { invoice: true },
+      });
+      expect(paidOrder.paymentStatus).toBe('PAID');
+      expect(paidOrder.invoice).not.toBeNull();
+      expect(
+        await prisma.razorpayWebhookEvent.count({ where: { orderId: created.body.orderId } }),
+      ).toBe(2);
+
+      await request(app)
+        .post('/api/cart/items')
+        .set('Authorization', `Bearer ${token1}`)
+        .send({ productId, variantId, quantity: 1 });
+      const webhookOrder = await request(app)
+        .post('/api/checkout/razorpay/create-order')
+        .set('Authorization', `Bearer ${token1}`)
+        .send({
+          addressId: addrChennaiId,
+          idempotencyKey: `live-mode-${Date.now()}-webhook`,
+        });
+      expect(webhookOrder.status).toBe(201);
+      const webhookPaidEvent = JSON.stringify({
+        event: 'order.paid',
+        payload: {
+          payment: {
+            entity: {
+              id: 'pay_live_webhook',
+              order_id: webhookOrder.body.razorpayOrderId,
+              amount: webhookOrder.body.amountPaise,
+              currency: 'INR',
+            },
+          },
+          order: { entity: { id: webhookOrder.body.razorpayOrderId } },
+        },
+      });
+      const webhookEventId = `evt-live-webhook-${Date.now()}`;
+      const postWebhookPaidEvent = () =>
+        request(app)
+          .post('/api/checkout/razorpay/webhook')
+          .set('Content-Type', 'application/json')
+          .set('x-razorpay-signature', signWebhook(webhookPaidEvent))
+          .set('x-razorpay-event-id', webhookEventId)
+          .send(webhookPaidEvent);
+      expect((await postWebhookPaidEvent()).status).toBe(200);
+      expect((await postWebhookPaidEvent()).status).toBe(200);
+
+      const webhookPaidOrder = await prisma.order.findUniqueOrThrow({
+        where: { id: webhookOrder.body.orderId },
+        include: { invoice: true },
+      });
+      expect(webhookPaidOrder.paymentStatus).toBe('PAID');
+      expect(webhookPaidOrder.invoice).not.toBeNull();
+      expect(
+        (await prisma.inventory.findUniqueOrThrow({ where: { id: inventoryId } })).reservedStock,
+      ).toBe(2);
+      expect(
+        await prisma.razorpayWebhookEvent.count({
+          where: { orderId: webhookOrder.body.orderId },
+        }),
+      ).toBe(1);
+    };
+
     await request(app)
       .post('/api/cart/items')
       .set('Authorization', `Bearer ${token1}`)
@@ -495,6 +733,9 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
 
     // 1. Create order on backend (server computes 2000 + 49 = 2049 INR -> 204900 paise)
     const idempKey = `rzp-flow-${Date.now()}`;
+    const activeConfig = await request(app).get('/api/checkout/config');
+    expect(activeConfig.body.razorpayConfigured).toBe(true);
+    expect(activeConfig.body.razorpayMode).toBe('test');
     const createRes = await request(app)
       .post('/api/checkout/razorpay/create-order')
       .set('Authorization', `Bearer ${token1}`)
@@ -699,5 +940,7 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
 
     invCheck = await prisma.inventory.findUniqueOrThrow({ where: { id: inventoryId } });
     expect(invCheck.reservedStock).toBe(1);
+
+    await runLiveModeTest();
   });
 });

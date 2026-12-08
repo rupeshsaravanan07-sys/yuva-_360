@@ -249,6 +249,7 @@ model Order {
   refunds             Refund[]
   whatsappLogs        WhatsappNotificationLog[]
   stockMovements      StockMovementHistory[]
+  razorpayWebhookEvents RazorpayWebhookEvent[]
 
   @@index([userId, createdAt])
   @@index([orderNumber])
@@ -288,6 +289,7 @@ model Payment {
   currency          String   @default("INR")
   razorpayOrderId   String?  @unique
   razorpayPaymentId String?  @unique
+  razorpayMode      String   @default("test")
   razorpaySignature String?
   webhookEventId    String?  @unique
   failureReason     String?
@@ -299,6 +301,17 @@ model Payment {
   refunds           Refund[]
 
   @@index([orderId])
+}
+
+model RazorpayWebhookEvent {
+  id              String   @id
+  eventType       String
+  orderId         String
+  createdAt       DateTime @default(now())
+
+  order           Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId, createdAt])
 }
 
 // 13. Delivery PIN code rates (Tamil Nadu only)

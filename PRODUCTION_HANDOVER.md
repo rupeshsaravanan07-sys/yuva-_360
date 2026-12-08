@@ -67,7 +67,7 @@ All 23 relational models:
 ## 5. Environment Variables (`.env.example`)
 
 - **Core:** `DATABASE_URL`, `DIRECT_URL`, `PORT`, `NODE_ENV`, `FRONTEND_URL`, `JWT_SECRET`, `JWT_EXPIRES_IN`
-- **Razorpay:** `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`
+- **Razorpay:** `RAZORPAY_MODE` (`test` by default), `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_TEST_WEBHOOK_SECRET`, `RAZORPAY_LIVE_WEBHOOK_SECRET` (`RAZORPAY_WEBHOOK_SECRET` is a Live-only legacy fallback; Test Mode never uses it)
 - **Meta WhatsApp Cloud API:** `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_BUSINESS_ACCOUNT_ID`, `WHATSAPP_WEBHOOK_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `OWNER_WHATSAPP_NUMBER`
 - **Business & Invoice:** `BUSINESS_NAME`, `BUSINESS_ADDRESS`, `BUSINESS_CONTACT`, `BUSINESS_GSTIN`
 
@@ -96,7 +96,7 @@ All 23 relational models:
 2. Ensure both URLs point to the same managed PostgreSQL database, then deploy migrations with `npx prisma migrate deploy`.
 
 ### C. Razorpay & WhatsApp Setup
-- **Razorpay Dashboard:** Set webhook URL to `https://<your-domain>/api/checkout/razorpay/webhook` (`payment.captured`, `payment.failed`) and paste live `RAZORPAY_*` keys in `.env`.
+- **Razorpay:** Set `RAZORPAY_MODE=test` locally with Test API keys and a Test webhook secret, or `RAZORPAY_MODE=live` with Live API keys and a Live webhook secret. The key prefix must match the selected mode. Configure separate Test and Live webhook endpoints to `https://<your-domain>/api/checkout/razorpay/webhook`, selecting `payment.captured`, `payment.failed`, and `order.paid`; store their secrets in `RAZORPAY_TEST_WEBHOOK_SECRET` and `RAZORPAY_LIVE_WEBHOOK_SECRET` respectively. The legacy `RAZORPAY_WEBHOOK_SECRET` is accepted only as a Live fallback. The frontend receives only the public Key ID from the backend.
 - **Meta WhatsApp Manager:** Set webhook URL to `https://<your-domain>/api/whatsapp/webhook` with `WHATSAPP_WEBHOOK_VERIFY_TOKEN`, subscribe to `messages`, approve `.en` templates referenced in `server/src/services/whatsappService.ts` and `server/src/services/reminderService.ts`, and restart the server.
 
 ---
@@ -118,7 +118,7 @@ All 23 relational models:
 
 ## 8. Remaining Pre-Launch Items (Pending Client Credentials)
 
-1. Provide live Razorpay credentials (`RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`).
+1. Before enabling Live payments, configure `RAZORPAY_MODE=live`, matching Live API keys, and `RAZORPAY_LIVE_WEBHOOK_SECRET`; verify the live webhook and test the complete checkout without exposing secrets. Keep Test credentials and `RAZORPAY_TEST_WEBHOOK_SECRET` separate.
 2. Provide Meta WhatsApp Cloud API credentials & approve templates (`WHATSAPP_*`, `OWNER_WHATSAPP_NUMBER`).
 3. Configure final store Return Policy (`returnWindowDays`, `refundPercentage`) in **Admin → Returns**.
 4. Upload product catalogue photos, prices, and stock in **Admin → Products**, plus your `BUSINESS_*` invoice details in `.env`.

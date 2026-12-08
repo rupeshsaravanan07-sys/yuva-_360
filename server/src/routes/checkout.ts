@@ -1,7 +1,12 @@
 import express, { Router } from 'express';
 import Razorpay from 'razorpay';
 import { z } from 'zod';
-import { env, isRazorpayConfigured, isRazorpayTestMode } from '../config/env';
+import {
+  env,
+  getRazorpayMode,
+  getRazorpayWebhookSecret,
+  isRazorpayConfigured,
+} from '../config/env';
 import { prisma } from '../lib/prisma';
 import { requireCustomerAuth } from '../middleware/auth';
 import { validateBody } from '../middleware/validate';
@@ -55,20 +60,11 @@ async function createRazorpayOrder(params: {
   return { id: created.id };
 }
 
-function assertRazorpayTestModeReady(res: express.Response): boolean {
-  if (env.razorpayKeyId && !isRazorpayTestMode()) {
-    console.error('[Razorpay] Blocked non-test key configuration (TEST MODE ONLY enforced).');
-    res.status(503).json({
-      error: 'Razorpay is restricted to TEST MODE (rzp_test_*) in this environment.',
-      code: 'RAZORPAY_TEST_MODE_REQUIRED',
-    });
-    return false;
-  }
+function assertRazorpayReady(res: express.Response): boolean {
   if (!isRazorpayConfigured()) {
     res.status(503).json({
-      error:
-        'Razorpay TEST credentials (RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET) are not configured yet.',
-      missingCredentials: ['RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET'],
+      error: 'Razorpay is unavailable because its mode or credentials are invalid.',
+      code: 'RAZORPAY_CONFIGURATION_INVALID',
     });
     return false;
   }
@@ -115,9 +111,10 @@ function handleCheckoutError(err: unknown, res: express.Response) {
 // GET /api/checkout/config (public capability check — exposes only public keyId, never secrets)
 router.get('/config', (_req, res) => {
   const configured = isRazorpayConfigured();
+  const mode = getRazorpayMode();
   res.json({
     razorpayConfigured: configured,
-    razorpayMode: configured ? 'test' : 'unconfigured',
+    razorpayMode: configured ? mode : 'unconfigured',
     razorpayKeyId: configured ? env.razorpayKeyId : null,
   });
 });
@@ -272,7 +269,8 @@ router.post(
   validateBody(placeOrderSchema),
   async (req, res) => {
     try {
-      if (!assertRazorpayTestModeReady(res)) return;
+      if (!assertRazorpayReady(res)) return;
+      const razorpayMode = getRazorpayMode()!;
 
       const userId = req.customer!.id;
       const { addressId, idempotencyKey } = req.body as z.infer<typeof placeOrderSchema>;
@@ -316,7 +314,10 @@ router.post(
             return;
           }
           const activePay = existing.payments.find(
-            (p) => p.status === 'INITIATED' && p.razorpayOrderId,
+            (p) =>
+              p.status === 'INITIATED' &&
+              p.razorpayOrderId &&
+              p.razorpayMode === razorpayMode,
           );
           if (
             existing.paymentStatus === 'PENDING' &&
@@ -399,6 +400,7 @@ router.post(
           payments: {
             create: {
               method: 'RAZORPAY',
+              razorpayMode,
               status: 'INITIATED',
               amount: quote.breakdown.totalAmount,
               currency: 'INR',
@@ -433,7 +435,8 @@ router.post(
   validateBody(retryRazorpaySchema),
   async (req, res) => {
     try {
-      if (!assertRazorpayTestModeReady(res)) return;
+      if (!assertRazorpayReady(res)) return;
+      const razorpayMode = getRazorpayMode()!;
 
       const userId = req.customer!.id;
       const { orderId } = req.body as z.infer<typeof retryRazorpaySchema>;
@@ -508,6 +511,7 @@ router.post(
           data: {
             orderId: order.id,
             method: 'RAZORPAY',
+            razorpayMode,
             status: 'INITIATED',
             amount: order.totalAmount,
             currency: 'INR',
@@ -545,7 +549,8 @@ router.post(
   validateBody(verifyRazorpaySchema),
   async (req, res) => {
     try {
-      if (!assertRazorpayTestModeReady(res)) return;
+      if (!assertRazorpayReady(res)) return;
+      const razorpayMode = getRazorpayMode()!;
 
       const { orderId, razorpayOrderId, razorpayPaymentId, razorpaySignature } =
         req.body as z.infer<typeof verifyRazorpaySchema>;
@@ -565,6 +570,13 @@ router.post(
       );
       if (!matchingPayment) {
         res.status(400).json({ error: 'Razorpay order ID does not match this order.' });
+        return;
+      }
+      if (matchingPayment.razorpayMode !== razorpayMode) {
+        res.status(409).json({
+          error: 'This payment was created in a different Razorpay mode.',
+          code: 'RAZORPAY_MODE_MISMATCH',
+        });
         return;
       }
 
@@ -607,6 +619,7 @@ router.post(
       }
 
       const result = await finalizeRazorpayPayment({
+        expectedMode: razorpayMode,
         razorpayOrderId,
         razorpayPaymentId,
         razorpaySignature,
@@ -650,6 +663,17 @@ router.post(
       const pay = razorpayOrderId
         ? order.payments.find((p) => p.razorpayOrderId === razorpayOrderId)
         : order.payments[0];
+      if (razorpayOrderId && !pay) {
+        res.status(400).json({ error: 'Razorpay order ID does not match this order.' });
+        return;
+      }
+      if (pay && pay.razorpayMode !== getRazorpayMode()) {
+        res.status(409).json({
+          error: 'This payment was created in a different Razorpay mode.',
+          code: 'RAZORPAY_MODE_MISMATCH',
+        });
+        return;
+      }
 
       if (pay && pay.status === 'CAPTURED') {
         res.json({ order, message: 'Payment already captured.' });
@@ -661,28 +685,36 @@ router.post(
           ? 'Customer closed Razorpay checkout window'
           : 'Customer payment failed at gateway';
 
-      await prisma.$transaction(async (tx) => {
-        if (pay && pay.status !== 'CAPTURED') {
-          await tx.payment.update({
-            where: { id: pay.id },
-            data: {
-              status: outcome,
-              failureReason: reason || defaultReason,
-            },
-          });
-        }
-        await tx.order.update({
-          where: { id: order.id },
+      const failureReason = reason || defaultReason;
+      const shouldNotify = await prisma.$transaction(async (tx) => {
+        if (!pay) return false;
+        const updated = await tx.payment.updateMany({
+          where: {
+            id: pay.id,
+            status: { notIn: ['CAPTURED', 'FAILED', 'CANCELLED'] },
+            razorpayMode: pay.razorpayMode,
+          },
+          data: { status: outcome, failureReason },
+        });
+        if (updated.count === 0) return false;
+
+        const activePayments = await tx.payment.count({
+          where: { orderId: order.id, status: 'INITIATED' },
+        });
+        if (activePayments > 0) return false;
+        const updatedOrder = await tx.order.updateMany({
+          where: { id: order.id, paymentStatus: { not: 'PAID' } },
           data: { paymentStatus: outcome },
         });
+        return updatedOrder.count === 1 && outcome === 'FAILED';
       });
 
       console.info(
         `[Razorpay] Payment ${outcome.toLowerCase()}: order=${order.orderNumber} rzpOrder=${pay?.razorpayOrderId ?? 'n/a'} (stock not reserved)`,
       );
 
-      if (outcome === 'FAILED') {
-        await notifyPaymentFailure(order.id, reason).catch((err) => {
+      if (shouldNotify) {
+        await notifyPaymentFailure(order.id, failureReason).catch((err) => {
           console.error('WhatsApp payment failure alert error:', err);
         });
       }
@@ -703,7 +735,9 @@ router.post(
 // POST /api/checkout/razorpay/webhook (Verified via rawBody + RAZORPAY_WEBHOOK_SECRET)
 router.post('/razorpay/webhook', async (req, res) => {
   try {
-    if (!env.razorpayWebhookSecret) {
+    const mode = getRazorpayMode();
+    const webhookSecret = getRazorpayWebhookSecret();
+    if (!isRazorpayConfigured() || !mode || !webhookSecret) {
       res.status(503).json({ error: 'Razorpay webhook secret not configured.' });
       return;
     }
@@ -718,7 +752,7 @@ router.post('/razorpay/webhook', async (req, res) => {
     const valid = verifyRazorpayWebhookSignature(
       rawBody,
       signature,
-      env.razorpayWebhookSecret,
+      webhookSecret,
     );
     if (!valid) {
       console.warn('[Razorpay] Invalid webhook signature rejected.');
@@ -750,17 +784,31 @@ router.post('/razorpay/webhook', async (req, res) => {
     const payEntity = payload.payload?.payment?.entity;
     const rzpOrderId = payEntity?.order_id || payload.payload?.order?.entity?.id;
     const rzpPaymentId = payEntity?.id;
+    const eventOrderId = payload.payload?.order?.entity?.id;
 
     if (
       (payload.event === 'payment.captured' || payload.event === 'order.paid') &&
       rzpOrderId &&
       rzpPaymentId
     ) {
+      if (
+        typeof payEntity?.amount !== 'number' ||
+        !Number.isSafeInteger(payEntity.amount) ||
+        typeof payEntity.currency !== 'string'
+      ) {
+        res.status(400).json({ error: 'Captured payment amount or currency is missing.' });
+        return;
+      }
+      if (eventOrderId && payEntity.order_id && eventOrderId !== payEntity.order_id) {
+        res.status(400).json({ error: 'Razorpay order entities do not match.' });
+        return;
+      }
       const result = await finalizeRazorpayPayment({
+        expectedMode: mode,
         razorpayOrderId: rzpOrderId,
         razorpayPaymentId: rzpPaymentId,
         webhookEventId: eventId,
-        rawPayloadJson: rawBody.toString('utf8'),
+        webhookEventType: payload.event,
         paidAmountPaise: payEntity?.amount,
         paidCurrency: payEntity?.currency,
       });
@@ -770,40 +818,75 @@ router.post('/razorpay/webhook', async (req, res) => {
     } else if (payload.event === 'payment.failed' && rzpOrderId) {
       const payment = await prisma.payment.findUnique({
         where: { razorpayOrderId: rzpOrderId },
-        include: { order: { select: { id: true, orderNumber: true, paymentStatus: true } } },
+        include: {
+          order: { select: { id: true, orderNumber: true, paymentStatus: true } },
+        },
       });
-      if (payment && payment.status !== 'CAPTURED') {
-        if (eventId) {
-          const dup = await prisma.payment.findUnique({ where: { webhookEventId: eventId } });
-          if (dup) {
-            res.json({ status: 'ok', duplicate: true });
-            return;
+      if (payment && payment.razorpayMode === mode) {
+        const failureReason =
+          payEntity?.error_description || 'Razorpay webhook payment.failed';
+        const result = await prisma.$transaction(async (tx) => {
+          if (eventId) {
+            const eventClaim = await tx.razorpayWebhookEvent.createMany({
+              data: [
+                {
+                  id: eventId,
+                  eventType: 'payment.failed',
+                  orderId: payment.orderId,
+                },
+              ],
+              skipDuplicates: true,
+            });
+            if (eventClaim.count === 0) return { duplicate: true, notify: false };
           }
-        }
-        await prisma.$transaction(async (tx) => {
-          await tx.payment.update({
+
+          const current = await tx.payment.findUniqueOrThrow({
             where: { id: payment.id },
-            data: {
-              status: 'FAILED',
-              failureReason: payEntity?.error_description || 'Razorpay webhook payment.failed',
-              ...(eventId ? { webhookEventId: eventId } : {}),
-              rawPayloadJson: rawBody.toString('utf8'),
-            },
+            include: { order: { select: { paymentStatus: true } } },
           });
-          if (payment.order.paymentStatus !== 'PAID') {
-            await tx.order.update({
-              where: { id: payment.orderId },
+          if (
+            current.razorpayMode !== mode ||
+            current.status === 'CAPTURED' ||
+            current.order.paymentStatus === 'PAID'
+          ) {
+            return { duplicate: false, notify: false };
+          }
+
+          const updated = await tx.payment.updateMany({
+            where: {
+              id: current.id,
+              status: { notIn: ['FAILED', 'CAPTURED'] },
+              razorpayMode: mode,
+            },
+            data: { status: 'FAILED', failureReason },
+          });
+          if (updated.count === 0) return { duplicate: false, notify: false };
+
+          const activePayments = await tx.payment.count({
+            where: { orderId: payment.orderId, status: 'INITIATED' },
+          });
+          let notify = false;
+          if (activePayments === 0) {
+            const failedOrder = await tx.order.updateMany({
+              where: { id: payment.orderId, paymentStatus: { not: 'PAID' } },
               data: { paymentStatus: 'FAILED' },
             });
+            notify = failedOrder.count === 1;
           }
+          return { duplicate: false, notify };
         });
+
+        if (result.duplicate) {
+          res.json({ status: 'ok', duplicate: true });
+          return;
+        }
         console.info(
           `[Razorpay] Webhook payment.failed processed: order=${payment.order.orderNumber} rzpOrder=${rzpOrderId}`,
         );
-        if (payment.order.paymentStatus !== 'PAID') {
+        if (result.notify) {
           await notifyPaymentFailure(
             payment.orderId,
-            payEntity?.error_description || 'Razorpay webhook payment.failed',
+            failureReason,
           ).catch((err) => {
             console.error('WhatsApp webhook payment failure dispatch failed:', err);
           });

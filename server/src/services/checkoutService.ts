@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
+import type { RazorpayMode } from '../config/razorpayConfig';
 import { notifyOrderConfirmation } from './whatsappService';
 
 export class CheckoutError extends Error {
@@ -334,11 +335,12 @@ export async function releaseInventoryAtomic(
  * (called by both `/verify` and verified webhook `payment.captured`).
  */
 export async function finalizeRazorpayPayment(params: {
+  expectedMode: RazorpayMode;
   razorpayOrderId: string;
   razorpayPaymentId: string;
   razorpaySignature?: string;
   webhookEventId?: string;
-  rawPayloadJson?: string;
+  webhookEventType?: string;
   paidAmountPaise?: number;
   paidCurrency?: string;
 }) {
@@ -361,11 +363,26 @@ export async function finalizeRazorpayPayment(params: {
       throw new CheckoutError('Razorpay payment record not found.', 404, 'PAYMENT_NOT_FOUND');
     }
 
+    if (payment.razorpayMode !== params.expectedMode) {
+      throw new CheckoutError(
+        'Payment was created in a different Razorpay mode.',
+        409,
+        'RAZORPAY_MODE_MISMATCH',
+      );
+    }
+
     if (params.webhookEventId) {
-      const dupWebhook = await tx.payment.findUnique({
-        where: { webhookEventId: params.webhookEventId },
+      const eventClaim = await tx.razorpayWebhookEvent.createMany({
+        data: [
+          {
+            id: params.webhookEventId,
+            eventType: params.webhookEventType || 'payment.captured',
+            orderId: payment.orderId,
+          },
+        ],
+        skipDuplicates: true,
       });
-      if (dupWebhook) {
+      if (eventClaim.count === 0) {
         return { order: payment.order, alreadyProcessed: true };
       }
     }
@@ -375,17 +392,6 @@ export async function finalizeRazorpayPayment(params: {
       (payment.status === 'CAPTURED' && payment.order.paymentStatus === 'PAID') ||
       payment.order.paymentStatus === 'PAID'
     ) {
-      if (
-        params.webhookEventId &&
-        payment.status === 'CAPTURED' &&
-        !payment.webhookEventId &&
-        payment.razorpayPaymentId === params.razorpayPaymentId
-      ) {
-        await tx.payment.update({
-          where: { id: payment.id },
-          data: { webhookEventId: params.webhookEventId },
-        });
-      }
       return { order: payment.order, alreadyProcessed: true };
     }
 
@@ -416,6 +422,35 @@ export async function finalizeRazorpayPayment(params: {
       );
     }
 
+    const paidOrder = await tx.order.updateMany({
+      where: {
+        id: payment.order.id,
+        paymentStatus: { not: 'PAID' },
+        status: { not: 'CANCELLED' },
+      },
+      data: { status: 'CONFIRMED', paymentStatus: 'PAID' },
+    });
+    if (paidOrder.count === 0) {
+      return { order: payment.order, alreadyProcessed: true };
+    }
+
+    const capturedPayment = await tx.payment.updateMany({
+      where: {
+        id: payment.id,
+        status: { not: 'CAPTURED' },
+        razorpayMode: params.expectedMode,
+      },
+      data: {
+        status: 'CAPTURED',
+        razorpayPaymentId: params.razorpayPaymentId,
+        failureReason: null,
+        ...(params.razorpaySignature ? { razorpaySignature: params.razorpaySignature } : {}),
+      },
+    });
+    if (capturedPayment.count !== 1) {
+      throw new CheckoutError('Payment was already finalized.', 409, 'PAYMENT_ALREADY_FINALIZED');
+    }
+
     // Reserve stock atomically ONLY upon verified payment success
     await reserveInventoryAtomic(
       tx,
@@ -429,24 +464,9 @@ export async function finalizeRazorpayPayment(params: {
       `Razorpay payment ${params.razorpayPaymentId}`,
     );
 
-    await tx.payment.update({
-      where: { id: payment.id },
-      data: {
-        status: 'CAPTURED',
-        razorpayPaymentId: params.razorpayPaymentId,
-        failureReason: null,
-        ...(params.razorpaySignature ? { razorpaySignature: params.razorpaySignature } : {}),
-        ...(params.webhookEventId ? { webhookEventId: params.webhookEventId } : {}),
-        ...(params.rawPayloadJson ? { rawPayloadJson: params.rawPayloadJson } : {}),
-      },
-    });
-
     const updatedOrder = await tx.order.update({
       where: { id: payment.order.id },
-      data: {
-        status: 'CONFIRMED',
-        paymentStatus: 'PAID',
-      },
+      data: { status: 'CONFIRMED', paymentStatus: 'PAID' },
       include: {
         items: true,
         payments: true,

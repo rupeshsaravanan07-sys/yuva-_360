@@ -1,4 +1,8 @@
 import dotenv from 'dotenv';
+import {
+  resolveRazorpayModeConfiguration,
+  selectRazorpayWebhookSecret,
+} from './razorpayConfig';
 
 dotenv.config();
 
@@ -19,6 +23,9 @@ export const env = {
   isProd: process.env.NODE_ENV === 'production',
   razorpayKeyId: process.env.RAZORPAY_KEY_ID?.trim() || '',
   razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET?.trim() || '',
+  razorpayMode: process.env.RAZORPAY_MODE?.trim() || 'test',
+  razorpayTestWebhookSecret: process.env.RAZORPAY_TEST_WEBHOOK_SECRET?.trim() || '',
+  razorpayLiveWebhookSecret: process.env.RAZORPAY_LIVE_WEBHOOK_SECRET?.trim() || '',
   razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET?.trim() || '',
   whatsappAccessToken: process.env.WHATSAPP_ACCESS_TOKEN?.trim() || '',
   whatsappPhoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID?.trim() || '',
@@ -46,12 +53,29 @@ export const env = {
   businessGstin: process.env.BUSINESS_GSTIN?.trim() || '',
 };
 
-export function isRazorpayTestMode(): boolean {
-  return env.razorpayKeyId.startsWith('rzp_test_');
+export function isRazorpayConfigured(): boolean {
+  return resolveRazorpayModeConfiguration(
+    env.razorpayMode,
+    env.razorpayKeyId,
+    env.razorpayKeySecret,
+  ).configured;
 }
 
-export function isRazorpayConfigured(): boolean {
-  return Boolean(env.razorpayKeyId && env.razorpayKeySecret && isRazorpayTestMode());
+export function getRazorpayMode(): 'test' | 'live' | null {
+  return resolveRazorpayModeConfiguration(
+    env.razorpayMode,
+    env.razorpayKeyId,
+    env.razorpayKeySecret,
+  ).mode;
+}
+
+export function getRazorpayWebhookSecret(): string {
+  return selectRazorpayWebhookSecret(
+    getRazorpayMode(),
+    env.razorpayTestWebhookSecret,
+    env.razorpayLiveWebhookSecret,
+    env.razorpayWebhookSecret,
+  );
 }
 
 export function isWhatsAppConfigured(): boolean {

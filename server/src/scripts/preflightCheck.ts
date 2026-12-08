@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
 import { prisma } from '../lib/prisma';
+import { resolveRazorpayModeConfiguration } from '../config/razorpayConfig';
 
 dotenv.config();
 
@@ -82,18 +83,26 @@ async function runPreflight() {
   // 3. Razorpay Credentials
   const rzpId = process.env.RAZORPAY_KEY_ID?.trim() || '';
   const rzpSecret = process.env.RAZORPAY_KEY_SECRET?.trim() || '';
-  const rzpWh = process.env.RAZORPAY_WEBHOOK_SECRET?.trim() || '';
-  if (rzpId && rzpSecret && rzpWh) {
+  const rzpMode = process.env.RAZORPAY_MODE?.trim() || 'test';
+  const rzpWebhookSecret =
+    (rzpMode === 'live'
+      ? process.env.RAZORPAY_LIVE_WEBHOOK_SECRET
+      : process.env.RAZORPAY_TEST_WEBHOOK_SECRET)?.trim() ||
+    process.env.RAZORPAY_WEBHOOK_SECRET?.trim() ||
+    '';
+  const rzpConfig = resolveRazorpayModeConfiguration(rzpMode, rzpId, rzpSecret);
+  if (rzpConfig.configured && rzpWebhookSecret) {
     results.push({
       area: 'Razorpay Gateway',
-      status: nodeEnv === 'production' && rzpId.startsWith('rzp_test_') ? 'WARN' : 'PASS',
-      detail: `Configured (${rzpId.startsWith('rzp_test_') ? 'TEST key' : 'LIVE key'})`,
+      status: nodeEnv === 'production' && rzpConfig.mode === 'test' ? 'WARN' : 'PASS',
+      detail: `Configured (${rzpConfig.mode?.toUpperCase()} mode)`,
     });
   } else {
     results.push({
       area: 'Razorpay Gateway',
       status: 'PENDING',
-      detail: 'Missing RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET / RAZORPAY_WEBHOOK_SECRET in .env',
+      detail:
+        'Razorpay mode, API credentials, key prefix, or selected-mode webhook secret is invalid or missing.',
     });
   }
 
