@@ -241,6 +241,11 @@ export const OrderConfirmationPage: React.FC = () => {
           setRetryingPayment(false);
           await loadOrderData();
         },
+        onPending: async (msg) => {
+          setPaymentFeedback(msg);
+          setRetryingPayment(false);
+          await loadOrderData();
+        },
         onFailed: async (msg) => {
           setPaymentFeedback(msg);
           setRetryingPayment(false);

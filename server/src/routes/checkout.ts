@@ -17,6 +17,8 @@ import {
   generateInvoiceNumber,
   generateOrderNumber,
   reserveInventoryAtomic,
+  reserveRazorpayPaymentInventoryAtomic,
+  releaseRazorpayPaymentInventoryAtomic,
   validatePinRate,
   verifyRazorpaySignature,
   verifyRazorpayWebhookSignature,
@@ -32,10 +34,60 @@ export type RazorpayOrderCreator = (params: {
   notes: Record<string, string>;
 }) => Promise<{ id: string }>;
 
+export interface RazorpayPaymentSnapshot {
+  id: string;
+  order_id: string;
+  amount: number;
+  currency: string;
+  status: string;
+}
+
+export interface RazorpayPaymentGateway {
+  fetch: (paymentId: string) => Promise<RazorpayPaymentSnapshot>;
+  fetchOrderPayments: (orderId: string) => Promise<RazorpayPaymentSnapshot[]>;
+  capture: (
+    paymentId: string,
+    amountPaise: number,
+    currency: string,
+  ) => Promise<RazorpayPaymentSnapshot>;
+}
+
 let customOrderCreator: RazorpayOrderCreator | undefined;
+let customPaymentGateway: RazorpayPaymentGateway | undefined;
+let customPaymentFinalizer: typeof finalizeRazorpayPayment | undefined;
 
 export function setRazorpayOrderCreator(fn?: RazorpayOrderCreator) {
   customOrderCreator = fn;
+}
+
+export function setRazorpayPaymentGateway(gateway?: RazorpayPaymentGateway) {
+  customPaymentGateway = gateway;
+}
+
+export function setRazorpayPaymentFinalizer(
+  finalizer?: typeof finalizeRazorpayPayment,
+) {
+  customPaymentFinalizer = finalizer;
+}
+
+function getRazorpayPaymentGateway(): RazorpayPaymentGateway {
+  if (customPaymentGateway) return customPaymentGateway;
+  const rzp = new Razorpay({
+    key_id: env.razorpayKeyId,
+    key_secret: env.razorpayKeySecret,
+  });
+  return {
+    fetch: async (paymentId) =>
+      (await rzp.payments.fetch(paymentId)) as RazorpayPaymentSnapshot,
+    fetchOrderPayments: async (orderId) => {
+      const result = (await rzp.orders.fetchPayments(orderId)) as {
+        items?: RazorpayPaymentSnapshot[];
+      };
+      return result.items ?? [];
+    },
+    capture: async (paymentId, amountPaise, currency) =>
+      (await rzp.payments.capture(paymentId, amountPaise, currency)) as RazorpayPaymentSnapshot,
+  };
 }
 
 async function createRazorpayOrder(params: {
@@ -91,11 +143,16 @@ const verifyRazorpaySchema = z.object({
 const failureRazorpaySchema = z.object({
   orderId: z.string().min(1),
   razorpayOrderId: z.string().min(1).optional(),
+  razorpayPaymentId: z.string().min(1).optional(),
   reason: z.string().trim().max(300).optional(),
   outcome: z.enum(['FAILED', 'CANCELLED']).default('FAILED'),
 });
 
 const retryRazorpaySchema = z.object({
+  orderId: z.string().min(1),
+});
+
+const reconcileRazorpaySchema = z.object({
   orderId: z.string().min(1),
 });
 
@@ -106,6 +163,582 @@ function handleCheckoutError(err: unknown, res: express.Response) {
   }
   console.error('Checkout error:', err);
   res.status(500).json({ error: 'Checkout processing failed.' });
+}
+
+type TrackedRazorpayPayment = {
+  id: string;
+  orderId: string;
+  razorpayOrderId: string | null;
+  razorpayMode: string;
+  status: string;
+  amount: number;
+  currency: string;
+  order: {
+    id: string;
+    orderNumber: string;
+    paymentStatus: string;
+    status?: string;
+  };
+};
+
+type PaymentReconciliationResult =
+  | { status: 'paid'; order: { id: string }; alreadyProcessed: boolean }
+  | { status: 'failed'; message: string }
+  | { status: 'pending'; message: string; providerStatus: string };
+
+function validateProviderPayment(
+  payment: RazorpayPaymentSnapshot,
+  tracked: Pick<TrackedRazorpayPayment, 'razorpayOrderId' | 'amount' | 'currency'>,
+  expectedPaymentId: string,
+) {
+  if (
+    payment.id !== expectedPaymentId ||
+    payment.order_id !== tracked.razorpayOrderId ||
+    !Number.isSafeInteger(payment.amount) ||
+    payment.amount !== tracked.amount * 100 ||
+    typeof payment.currency !== 'string' ||
+    payment.currency.toUpperCase() !== tracked.currency.toUpperCase()
+  ) {
+    throw new CheckoutError(
+      'Razorpay payment details do not match the server order.',
+      400,
+      'RAZORPAY_PAYMENT_MISMATCH',
+    );
+  }
+}
+
+async function markRazorpayPaymentFailed(
+  payment: TrackedRazorpayPayment,
+  paymentId: string,
+  reason: string,
+  webhookEvent?: { id: string; eventType: string },
+) {
+  return prisma.$transaction(async (tx) => {
+    if (webhookEvent) {
+      const eventClaim = await tx.razorpayWebhookEvent.createMany({
+        data: [
+          {
+            id: webhookEvent.id,
+            eventType: webhookEvent.eventType,
+            orderId: payment.orderId,
+          },
+        ],
+        skipDuplicates: true,
+      });
+      if (eventClaim.count === 0) return { duplicate: true, orderFailed: false };
+    }
+
+    const updated = await tx.payment.updateMany({
+      where: {
+        id: payment.id,
+        status: { notIn: ['CAPTURED', 'FAILED'] },
+        razorpayMode: payment.razorpayMode,
+      },
+      data: { status: 'FAILED', razorpayPaymentId: paymentId, failureReason: reason },
+    });
+    if (updated.count === 0) return { duplicate: false, orderFailed: false };
+
+    await releaseRazorpayPaymentInventoryAtomic(
+      tx,
+      payment.id,
+      payment.orderId,
+      `Razorpay payment ${paymentId} definitively failed`,
+    );
+
+    const activePayments = await tx.payment.count({
+      where: {
+        orderId: payment.orderId,
+        status: { in: ['INITIATED', 'AUTHORIZED', 'CANCEL_PENDING', 'CAPTURE_PENDING'] },
+      },
+    });
+    if (activePayments > 0) return { duplicate: false, orderFailed: false };
+
+    const failedOrder = await tx.order.updateMany({
+      where: { id: payment.orderId, paymentStatus: { not: 'PAID' } },
+      data: { paymentStatus: 'FAILED' },
+    });
+    return { duplicate: false, orderFailed: failedOrder.count === 1 };
+  });
+}
+
+async function reconcileRazorpayPayment(params: {
+  payment: TrackedRazorpayPayment;
+  paymentId: string;
+  mode: 'test' | 'live';
+  allowCapture: boolean;
+  webhookEvent?: { id: string; eventType: string };
+}): Promise<PaymentReconciliationResult> {
+  const { payment, paymentId, mode, allowCapture, webhookEvent } = params;
+  if (payment.razorpayMode !== mode || !payment.razorpayOrderId) {
+    throw new CheckoutError(
+      'This payment was created in a different Razorpay mode.',
+      409,
+      'RAZORPAY_MODE_MISMATCH',
+    );
+  }
+
+  const gateway = getRazorpayPaymentGateway();
+  let providerPayment: RazorpayPaymentSnapshot;
+  try {
+    providerPayment = await gateway.fetch(paymentId);
+  } catch {
+    console.warn('[Razorpay] Payment status fetch failed; payment state and stock were left unchanged.');
+    return {
+      status: 'pending',
+      message: 'Razorpay status could not be confirmed. No payment state or stock was changed.',
+      providerStatus: 'unresolved',
+    };
+  }
+  validateProviderPayment(providerPayment, payment, paymentId);
+
+  const finalizeCapturedPayment = async (captured: RazorpayPaymentSnapshot) => {
+    validateProviderPayment(captured, payment, paymentId);
+    if (captured.status !== 'captured') {
+      throw new CheckoutError(
+        'Razorpay has not confirmed that this payment was captured.',
+        409,
+        'RAZORPAY_CAPTURE_NOT_CONFIRMED',
+      );
+    }
+    let result: Awaited<ReturnType<typeof finalizeRazorpayPayment>>;
+    try {
+      result = await (customPaymentFinalizer ?? finalizeRazorpayPayment)({
+        expectedMode: mode,
+        razorpayOrderId: payment.razorpayOrderId!,
+        razorpayPaymentId: paymentId,
+        webhookEventId: webhookEvent?.id,
+        webhookEventType: webhookEvent?.eventType,
+        paidAmountPaise: captured.amount,
+        paidCurrency: captured.currency,
+      });
+    } catch (error) {
+      await prisma.payment.updateMany({
+        where: {
+          id: payment.id,
+          razorpayMode: mode,
+        },
+        data: {
+          status: 'CAPTURED',
+          razorpayPaymentId: paymentId,
+          failureReason: 'Razorpay confirmed capture; order finalization requires reconciliation.',
+        },
+      });
+      if (error instanceof CheckoutError && error.code === 'INSUFFICIENT_STOCK') {
+        return {
+          status: 'pending' as const,
+          message:
+            'Razorpay captured this payment, but stock is currently unavailable. The captured payment is recorded and requires order reconciliation.',
+          providerStatus: 'captured',
+        };
+      }
+      return {
+        status: 'pending' as const,
+        message:
+          'Razorpay captured this payment. Order finalization is pending reconciliation; do not retry payment.',
+        providerStatus: 'captured',
+      };
+    }
+    return {
+      status: 'paid' as const,
+      order: result.order,
+      alreadyProcessed: result.alreadyProcessed,
+    };
+  };
+
+  if (providerPayment.status === 'captured') {
+    return finalizeCapturedPayment(providerPayment);
+  }
+  if (providerPayment.status === 'failed') {
+    const failed = await markRazorpayPaymentFailed(
+      payment,
+      paymentId,
+      'Razorpay confirmed that the payment failed.',
+      webhookEvent,
+    );
+    return {
+      status: 'failed',
+      message: failed.duplicate
+        ? 'This failed payment event was already processed.'
+        : 'Razorpay confirmed that the payment failed.',
+    };
+  }
+  if (providerPayment.status !== 'authorized') {
+    return {
+      status: 'pending',
+      message: `Razorpay payment status is ${providerPayment.status}; awaiting capture confirmation.`,
+      providerStatus: providerPayment.status,
+    };
+  }
+
+  if (payment.order.status === 'CANCELLED' || payment.status === 'CANCEL_PENDING') {
+    return {
+      status: 'pending',
+      message: 'Payment is authorized; cancellation is paused until payment is safely resolved.',
+      providerStatus: 'authorized',
+    };
+  }
+
+  if (!allowCapture) {
+    await prisma.payment.updateMany({
+      where: {
+        id: payment.id,
+        status: { in: ['INITIATED', 'CANCEL_PENDING'] },
+        razorpayMode: mode,
+      },
+      data: { status: 'AUTHORIZED', razorpayPaymentId: paymentId },
+    });
+    return {
+      status: 'pending',
+      message: 'Payment is authorized but not captured yet.',
+      providerStatus: 'authorized',
+    };
+  }
+
+  let captureClaimed = false;
+  try {
+    await prisma.$transaction(async (tx) => {
+      const claim = await tx.payment.updateMany({
+        where: {
+          id: payment.id,
+          status: { in: ['INITIATED', 'AUTHORIZED'] },
+          razorpayMode: mode,
+          order: { status: { not: 'CANCELLED' }, paymentStatus: { not: 'PAID' } },
+        },
+        data: {
+          status: 'CAPTURE_PENDING',
+          razorpayPaymentId: paymentId,
+        },
+      });
+      if (claim.count !== 1) return;
+
+      await reserveRazorpayPaymentInventoryAtomic(
+        tx,
+        payment.id,
+        payment.orderId,
+        await tx.orderItem.findMany({
+          where: { orderId: payment.orderId },
+          select: {
+            productId: true,
+            variantId: true,
+            quantity: true,
+            productName: true,
+          },
+        }),
+        `Razorpay payment ${paymentId} before capture`,
+      );
+      captureClaimed = true;
+    });
+  } catch (error) {
+    if (error instanceof CheckoutError && error.code === 'INSUFFICIENT_STOCK') {
+      await prisma.payment.updateMany({
+        where: {
+          id: payment.id,
+          status: { in: ['INITIATED', 'AUTHORIZED'] },
+          razorpayMode: mode,
+        },
+        data: {
+          status: 'AUTHORIZED',
+          razorpayPaymentId: paymentId,
+          failureReason: 'Payment authorized, but stock reservation failed; capture was not requested.',
+        },
+      });
+      return {
+        status: 'pending',
+        message: 'Payment is authorized, but stock is unavailable so capture was not requested.',
+        providerStatus: 'authorized',
+      };
+    }
+    throw error;
+  }
+
+  if (!captureClaimed) {
+    const current = await prisma.payment.findUnique({
+      where: { id: payment.id },
+      include: { order: { select: { id: true, paymentStatus: true } } },
+    });
+    if (current?.status === 'CAPTURED' || current?.order.paymentStatus === 'PAID') {
+      return {
+        status: 'paid',
+        order: { id: payment.orderId },
+        alreadyProcessed: true,
+      };
+    }
+    return {
+      status: 'pending',
+      message: 'Payment capture is already being processed; awaiting confirmation.',
+      providerStatus: 'authorized',
+    };
+  }
+
+  let capturedPayment: RazorpayPaymentSnapshot;
+  try {
+    capturedPayment = await gateway.capture(
+      paymentId,
+      payment.amount * 100,
+      payment.currency,
+    );
+  } catch {
+    try {
+      capturedPayment = await gateway.fetch(paymentId);
+      validateProviderPayment(capturedPayment, payment, paymentId);
+    } catch {
+      console.warn('[Razorpay] Post-capture status lookup failed; payment remains pending.');
+      return {
+        status: 'pending',
+        message: 'Payment capture is awaiting confirmation from Razorpay.',
+        providerStatus: 'unresolved',
+      };
+    }
+  }
+
+  validateProviderPayment(capturedPayment, payment, paymentId);
+  if (capturedPayment.status === 'captured') {
+    return finalizeCapturedPayment(capturedPayment);
+  }
+  if (capturedPayment.status === 'failed') {
+    const failed = await markRazorpayPaymentFailed(
+      payment,
+      paymentId,
+      'Razorpay confirmed that the payment failed.',
+    );
+    return {
+      status: 'failed',
+      message: failed.duplicate
+        ? 'This failed payment was already processed.'
+        : 'Razorpay confirmed that the payment failed.',
+    };
+  }
+  return {
+    status: 'pending',
+    message:
+      capturedPayment.status === 'authorized'
+        ? 'Payment remains authorized; capture confirmation is pending. Do not retry the payment.'
+        : 'Payment capture is awaiting confirmation from Razorpay.',
+    providerStatus: capturedPayment.status,
+  };
+}
+
+export async function reconcileRazorpayOrderForAdmin(orderId: string): Promise<{
+  outcome: 'CAPTURED' | 'AUTHORIZED' | 'PENDING' | 'FAILED' | 'UNRESOLVED';
+  message: string;
+  orderId: string;
+  paymentId?: string;
+}> {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    include: {
+      payments: {
+        where: {
+          method: 'RAZORPAY',
+          status: { in: ['INITIATED', 'AUTHORIZED', 'CANCEL_PENDING', 'CAPTURE_PENDING', 'CAPTURED'] },
+        },
+        orderBy: { createdAt: 'desc' },
+      },
+    },
+  });
+  if (!order) throw new CheckoutError('Order not found.', 404, 'ORDER_NOT_FOUND');
+  if (order.paymentStatus === 'PAID') {
+    return {
+      outcome: 'CAPTURED',
+      message: 'Order is already finalized as paid.',
+      orderId: order.id,
+    };
+  }
+
+  const payment = order.payments[0];
+  if (!payment?.razorpayOrderId) {
+    return {
+      outcome: 'UNRESOLVED',
+      message: 'No unresolved Razorpay payment attempt was found for this order.',
+      orderId: order.id,
+    };
+  }
+  const mode = getRazorpayMode();
+  if (!mode || payment.razorpayMode !== mode) {
+    throw new CheckoutError(
+      'Payment was created in a different Razorpay mode.',
+      409,
+      'RAZORPAY_MODE_MISMATCH',
+    );
+  }
+
+  let paymentId = payment.razorpayPaymentId;
+  if (!paymentId) {
+    try {
+      const candidates = await getRazorpayPaymentGateway().fetchOrderPayments(
+        payment.razorpayOrderId,
+      );
+      paymentId = candidates.find(
+        (candidate) => candidate.order_id === payment.razorpayOrderId,
+      )?.id ?? null;
+    } catch {
+      console.warn('[Razorpay] Payment lookup by order failed; payment state and stock were left unchanged.');
+      return {
+        outcome: 'UNRESOLVED',
+        message: 'Razorpay could not resolve a payment ID. Local payment state was not changed.',
+        orderId: order.id,
+      };
+    }
+  }
+  if (!paymentId) {
+    return {
+      outcome: 'UNRESOLVED',
+      message: 'Razorpay has not returned a payment record. Local payment state was not changed.',
+      orderId: order.id,
+    };
+  }
+
+  const result = await reconcileRazorpayPayment({
+    mode,
+    payment: {
+      ...payment,
+      razorpayOrderId: payment.razorpayOrderId,
+      order: {
+        id: order.id,
+        orderNumber: order.orderNumber,
+        paymentStatus: order.paymentStatus,
+        status: order.status,
+      },
+    },
+    paymentId,
+    allowCapture: false,
+  });
+  if (result.status === 'paid') {
+    return {
+      outcome: 'CAPTURED',
+      message: result.alreadyProcessed
+        ? 'Razorpay confirms capture; the order was already finalized.'
+        : 'Razorpay confirms capture and the order is finalized.',
+      orderId: order.id,
+      paymentId,
+    };
+  }
+  if (result.status === 'failed') {
+    return { outcome: 'FAILED', message: result.message, orderId: order.id, paymentId };
+  }
+  const outcome =
+    result.providerStatus === 'captured'
+      ? 'CAPTURED'
+      : result.providerStatus === 'authorized'
+        ? 'AUTHORIZED'
+        : result.providerStatus === 'unresolved'
+          ? 'UNRESOLVED'
+          : 'PENDING';
+  const message =
+    payment.status === 'CAPTURE_PENDING' && result.providerStatus === 'authorized'
+      ? 'Razorpay reports authorized while a previous capture request remains unresolved. No retry was issued and reserved stock was retained. Escalate for provider confirmation, then reconcile again.'
+      : result.message;
+  return { outcome, message, orderId: order.id, paymentId };
+}
+
+export async function resolveRazorpayCancellation(
+  orderId: string,
+): Promise<{ status: 'clear' | 'paid' | 'pending'; message?: string }> {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    include: { payments: { orderBy: { createdAt: 'desc' } } },
+  });
+  if (!order) return { status: 'clear' };
+  if (order.paymentStatus === 'PAID') return { status: 'paid' };
+
+  for (const payment of order.payments) {
+    if (payment.method !== 'RAZORPAY' || ['FAILED', 'CANCELLED'].includes(payment.status)) {
+      continue;
+    }
+    if (payment.status === 'CAPTURED') return { status: 'paid' };
+    if (!payment.razorpayOrderId || payment.razorpayMode !== getRazorpayMode()) {
+      return {
+        status: 'pending',
+        message: 'A Razorpay payment is unresolved and cannot be safely cancelled yet.',
+      };
+    }
+
+    if (payment.status !== 'CAPTURE_PENDING') {
+      const cancelClaim = await prisma.payment.updateMany({
+        where: {
+          id: payment.id,
+          status: { in: ['INITIATED', 'AUTHORIZED'] },
+          razorpayMode: payment.razorpayMode,
+        },
+        data: { status: 'CANCEL_PENDING' },
+      });
+      if (cancelClaim.count !== 1) {
+        const current = await prisma.payment.findUnique({
+          where: { id: payment.id },
+          select: { status: true },
+        });
+        if (current?.status !== 'CANCEL_PENDING') {
+          return {
+            status: 'pending',
+            message: 'Payment is being captured or reconciled; cancellation is paused.',
+          };
+        }
+      }
+    }
+
+    const gateway = getRazorpayPaymentGateway();
+    let providerPayments: RazorpayPaymentSnapshot[];
+    if (payment.razorpayPaymentId) {
+      const providerPayment = await gateway.fetch(payment.razorpayPaymentId);
+      providerPayments = [providerPayment];
+    } else {
+      providerPayments = await gateway.fetchOrderPayments(payment.razorpayOrderId);
+    }
+
+    const providerPayment = providerPayments.find(
+      (candidate) => candidate.order_id === payment.razorpayOrderId,
+    );
+    if (!providerPayment) {
+      const current = await prisma.payment.findUnique({
+        where: { id: payment.id },
+        select: { status: true },
+      });
+      if (current?.status !== 'CANCEL_PENDING') {
+        return {
+          status: 'pending',
+          message: 'Payment status is still being confirmed by Razorpay.',
+        };
+      }
+      await prisma.payment.updateMany({
+        where: { id: payment.id, status: 'CANCEL_PENDING' },
+        data: {
+          status: 'CANCELLED',
+          failureReason: 'No payment was created at Razorpay before cancellation.',
+        },
+      });
+      continue;
+    }
+
+    validateProviderPayment(providerPayment, payment, providerPayment.id);
+    const result = await reconcileRazorpayPayment({
+      mode: getRazorpayMode()!,
+      payment: {
+        ...payment,
+        razorpayOrderId: payment.razorpayOrderId,
+        order: {
+          id: order.id,
+          orderNumber: order.orderNumber,
+          paymentStatus: order.paymentStatus,
+          status: order.status,
+        },
+      },
+      paymentId: providerPayment.id,
+      allowCapture: false,
+    });
+
+    if (result.status === 'paid') return { status: 'paid' };
+    if (result.status === 'pending') {
+      if (providerPayment.status === 'authorized' && payment.status !== 'CAPTURE_PENDING') {
+        await prisma.payment.updateMany({
+          where: { id: payment.id, status: 'CANCEL_PENDING' },
+          data: { status: 'AUTHORIZED', razorpayPaymentId: providerPayment.id },
+        });
+      }
+      return { status: 'pending', message: result.message };
+    }
+  }
+
+  return { status: 'clear' };
 }
 
 // GET /api/checkout/config (public capability check — exposes only public keyId, never secrets)
@@ -315,10 +948,18 @@ router.post(
           }
           const activePay = existing.payments.find(
             (p) =>
-              p.status === 'INITIATED' &&
+              ['INITIATED', 'AUTHORIZED', 'CAPTURE_PENDING'].includes(p.status) &&
               p.razorpayOrderId &&
               p.razorpayMode === razorpayMode,
           );
+          if (activePay && activePay.status !== 'INITIATED') {
+            res.status(409).json({
+              error: 'Payment authorization or capture is still being confirmed. Please wait before retrying.',
+              code: 'PAYMENT_CAPTURE_PENDING',
+              orderId: existing.id,
+            });
+            return;
+          }
           if (
             existing.paymentStatus === 'PENDING' &&
             activePay?.razorpayOrderId &&
@@ -468,6 +1109,13 @@ router.post(
         });
         return;
       }
+      if (order.payments.some((p) => ['AUTHORIZED', 'CAPTURE_PENDING'].includes(p.status))) {
+        res.status(409).json({
+          error: 'An earlier payment is authorized or awaiting capture. Please wait for confirmation before retrying.',
+          code: 'PAYMENT_CAPTURE_PENDING',
+        });
+        return;
+      }
 
       await validatePinRate(order.deliveryPincode);
 
@@ -500,6 +1148,22 @@ router.post(
       });
 
       await prisma.$transaction(async (tx) => {
+        const orderClaim = await tx.order.updateMany({
+          where: {
+            id: order.id,
+            status: { not: 'CANCELLED' },
+            paymentStatus: { not: 'PAID' },
+          },
+          data: { paymentStatus: 'PENDING' },
+        });
+        if (orderClaim.count !== 1) {
+          throw new CheckoutError(
+            'Order payment or cancellation state changed. Refresh checkout before retrying.',
+            409,
+            'ORDER_STATE_CHANGED',
+          );
+        }
+
         await tx.payment.updateMany({
           where: { orderId: order.id, status: 'INITIATED' },
           data: {
@@ -518,10 +1182,6 @@ router.post(
             razorpayOrderId: rzpOrder.id,
           },
         });
-        await tx.order.update({
-          where: { id: order.id },
-          data: { paymentStatus: 'PENDING' },
-        });
       });
 
       console.info(
@@ -536,6 +1196,86 @@ router.post(
         currency: 'INR',
         razorpayKeyId: env.razorpayKeyId,
       });
+    } catch (err) {
+      handleCheckoutError(err, res);
+    }
+  },
+);
+
+router.post(
+  '/razorpay/reconcile',
+  requireCustomerAuth,
+  validateBody(reconcileRazorpaySchema),
+  async (req, res) => {
+    try {
+      if (!assertRazorpayReady(res)) return;
+      const order = await prisma.order.findFirst({
+        where: { id: req.body.orderId, userId: req.customer!.id },
+        include: {
+          payments: {
+            where: {
+              method: 'RAZORPAY',
+              status: { in: ['INITIATED', 'AUTHORIZED', 'CANCEL_PENDING', 'CAPTURE_PENDING', 'CAPTURED'] },
+            },
+            orderBy: { createdAt: 'desc' },
+          },
+        },
+      });
+      if (!order) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+      if (order.paymentStatus === 'PAID') {
+        res.json({ paymentStatus: 'PAID', order: { id: order.id } });
+        return;
+      }
+      const payment = order.payments[0];
+      if (!payment?.razorpayOrderId || payment.razorpayMode !== getRazorpayMode()) {
+        res.status(409).json({
+          error: 'No recoverable Razorpay payment attempt was found for this order.',
+          code: 'PAYMENT_NOT_RECOVERABLE',
+        });
+        return;
+      }
+
+      const gateway = getRazorpayPaymentGateway();
+      const providerPayment = payment.razorpayPaymentId
+        ? await gateway.fetch(payment.razorpayPaymentId)
+        : (await gateway.fetchOrderPayments(payment.razorpayOrderId)).find(
+            (candidate) => candidate.order_id === payment.razorpayOrderId,
+          );
+      if (!providerPayment) {
+        res.status(202).json({
+          paymentStatus: 'PENDING',
+          message: 'Razorpay has not returned a payment record yet. Check again later.',
+        });
+        return;
+      }
+      validateProviderPayment(providerPayment, payment, providerPayment.id);
+
+      const result = await reconcileRazorpayPayment({
+        mode: getRazorpayMode()!,
+        payment: {
+          ...payment,
+          razorpayOrderId: payment.razorpayOrderId,
+          order: {
+            id: order.id,
+            orderNumber: order.orderNumber,
+            paymentStatus: order.paymentStatus,
+            status: order.status,
+          },
+        },
+        paymentId: providerPayment.id,
+        allowCapture: true,
+      });
+
+      if (result.status === 'paid') {
+        res.json({ paymentStatus: 'PAID', order: result.order });
+      } else if (result.status === 'failed') {
+        res.status(402).json({ paymentStatus: 'FAILED', error: result.message });
+      } else {
+        res.status(202).json({ paymentStatus: 'PENDING', message: result.message });
+      }
     } catch (err) {
       handleCheckoutError(err, res);
     }
@@ -604,32 +1344,37 @@ router.post(
         console.warn(
           `[Razorpay] Invalid payment signature rejected: order=${order.orderNumber} rzpOrder=${razorpayOrderId}`,
         );
-        await prisma.$transaction(async (tx) => {
-          await tx.payment.update({
-            where: { id: matchingPayment.id },
-            data: { status: 'FAILED', failureReason: 'Invalid Razorpay signature' },
-          });
-          await tx.order.update({
-            where: { id: order.id },
-            data: { paymentStatus: 'FAILED' },
-          });
-        });
         res.status(400).json({ error: 'Payment signature verification failed.' });
         return;
       }
 
-      const result = await finalizeRazorpayPayment({
-        expectedMode: razorpayMode,
-        razorpayOrderId,
-        razorpayPaymentId,
-        razorpaySignature,
+      const result = await reconcileRazorpayPayment({
+        mode: razorpayMode,
+        payment: {
+          ...matchingPayment,
+          razorpayOrderId: matchingPayment.razorpayOrderId,
+          order: {
+            id: order.id,
+            orderNumber: order.orderNumber,
+            paymentStatus: order.paymentStatus,
+            status: order.status,
+          },
+        },
+        paymentId: razorpayPaymentId,
+        allowCapture: true,
       });
 
-      console.info(
-        `[Razorpay] Payment verified: order=${result.order.orderNumber} rzpOrder=${razorpayOrderId} alreadyProcessed=${result.alreadyProcessed}`,
-      );
-
-      res.json({ order: result.order, alreadyProcessed: result.alreadyProcessed });
+      if (result.status === 'paid') {
+        res.json({
+          order: result.order,
+          paymentStatus: 'PAID',
+          alreadyProcessed: result.alreadyProcessed,
+        });
+      } else if (result.status === 'failed') {
+        res.status(402).json({ error: result.message, paymentStatus: 'FAILED' });
+      } else {
+        res.status(202).json({ message: result.message, paymentStatus: 'PENDING' });
+      }
     } catch (err) {
       handleCheckoutError(err, res);
     }
@@ -643,7 +1388,7 @@ router.post(
   validateBody(failureRazorpaySchema),
   async (req, res) => {
     try {
-      const { orderId, razorpayOrderId, reason, outcome } = req.body as z.infer<
+      const { orderId, razorpayOrderId, razorpayPaymentId, reason, outcome } = req.body as z.infer<
         typeof failureRazorpaySchema
       >;
       const order = await prisma.order.findFirst({
@@ -675,18 +1420,78 @@ router.post(
         return;
       }
 
+      if (outcome === 'CANCELLED') {
+        const resolution = await resolveRazorpayCancellation(order.id);
+        if (resolution.status === 'paid') {
+          res.status(409).json({
+            order,
+            paymentStatus: 'PAID',
+            error: 'Razorpay has confirmed capture. The order cannot be cancelled here.',
+          });
+          return;
+        }
+        if (resolution.status === 'pending') {
+          res.status(202).json({
+            message: resolution.message || 'Payment status is still being confirmed.',
+            paymentStatus: 'PENDING',
+          });
+          return;
+        }
+      }
+
       if (pay && pay.status === 'CAPTURED') {
         res.json({ order, message: 'Payment already captured.' });
         return;
       }
 
-      const defaultReason =
-        outcome === 'CANCELLED'
-          ? 'Customer closed Razorpay checkout window'
-          : 'Customer payment failed at gateway';
+      if (outcome === 'FAILED') {
+        if (!pay || !razorpayPaymentId) {
+          res.status(202).json({
+            message: 'Waiting for Razorpay to confirm the payment result.',
+            paymentStatus: 'PENDING',
+          });
+          return;
+        }
 
-      const failureReason = reason || defaultReason;
-      const shouldNotify = await prisma.$transaction(async (tx) => {
+        const result = await reconcileRazorpayPayment({
+          mode: getRazorpayMode()!,
+          payment: {
+            ...pay,
+            razorpayOrderId: pay.razorpayOrderId,
+            order: {
+              id: order.id,
+              orderNumber: order.orderNumber,
+              paymentStatus: order.paymentStatus,
+              status: order.status,
+            },
+          },
+          paymentId: razorpayPaymentId,
+          allowCapture: true,
+        });
+        if (result.status === 'paid') {
+          res.json({
+            order: result.order,
+            message: 'Razorpay confirmed payment capture.',
+            paymentStatus: 'PAID',
+          });
+        } else if (result.status === 'failed') {
+          res.status(402).json({ error: result.message, paymentStatus: 'FAILED' });
+        } else {
+          res.status(202).json({ message: result.message, paymentStatus: 'PENDING' });
+        }
+        return;
+      }
+
+      if (pay && ['AUTHORIZED', 'CAPTURE_PENDING'].includes(pay.status)) {
+        res.status(202).json({
+          message: 'Payment is authorized or being captured; awaiting confirmation.',
+          paymentStatus: 'PENDING',
+        });
+        return;
+      }
+
+      const failureReason = reason || 'Customer closed Razorpay checkout window';
+      await prisma.$transaction(async (tx) => {
         if (!pay) return false;
         const updated = await tx.payment.updateMany({
           where: {
@@ -694,37 +1499,36 @@ router.post(
             status: { notIn: ['CAPTURED', 'FAILED', 'CANCELLED'] },
             razorpayMode: pay.razorpayMode,
           },
-          data: { status: outcome, failureReason },
+          data: { status: 'CANCELLED', failureReason },
         });
         if (updated.count === 0) return false;
 
         const activePayments = await tx.payment.count({
-          where: { orderId: order.id, status: 'INITIATED' },
+          where: {
+            orderId: order.id,
+            status: { in: ['INITIATED', 'AUTHORIZED', 'CAPTURE_PENDING'] },
+          },
         });
         if (activePayments > 0) return false;
         const updatedOrder = await tx.order.updateMany({
-          where: { id: order.id, paymentStatus: { not: 'PAID' } },
-          data: { paymentStatus: outcome },
+          where: {
+            id: order.id,
+            paymentStatus: { not: 'PAID' },
+            ...(outcome === 'CANCELLED' ? { status: order.status } : {}),
+          },
+          data: { paymentStatus: 'CANCELLED' },
         });
-        return updatedOrder.count === 1 && outcome === 'FAILED';
+        if (updatedOrder.count === 0) return false;
+        return updatedOrder.count === 1;
       });
 
       console.info(
         `[Razorpay] Payment ${outcome.toLowerCase()}: order=${order.orderNumber} rzpOrder=${pay?.razorpayOrderId ?? 'n/a'} (stock not reserved)`,
       );
 
-      if (shouldNotify) {
-        await notifyPaymentFailure(order.id, failureReason).catch((err) => {
-          console.error('WhatsApp payment failure alert error:', err);
-        });
-      }
-
       res.json({
-        message:
-          outcome === 'CANCELLED'
-            ? 'Payment cancelled. Stock was not deducted.'
-            : 'Payment failure recorded without deducting stock.',
-        paymentStatus: outcome,
+        message: 'Payment cancelled. Stock was not deducted.',
+        paymentStatus: 'CANCELLED',
       });
     } catch (err) {
       handleCheckoutError(err, res);
@@ -786,108 +1590,42 @@ router.post('/razorpay/webhook', async (req, res) => {
     const rzpPaymentId = payEntity?.id;
     const eventOrderId = payload.payload?.order?.entity?.id;
 
-    if (
-      (payload.event === 'payment.captured' || payload.event === 'order.paid') &&
-      rzpOrderId &&
-      rzpPaymentId
-    ) {
-      if (
-        typeof payEntity?.amount !== 'number' ||
-        !Number.isSafeInteger(payEntity.amount) ||
-        typeof payEntity.currency !== 'string'
-      ) {
-        res.status(400).json({ error: 'Captured payment amount or currency is missing.' });
-        return;
-      }
-      if (eventOrderId && payEntity.order_id && eventOrderId !== payEntity.order_id) {
+    const successEvent = payload.event === 'payment.captured' || payload.event === 'order.paid';
+    const failedEvent = payload.event === 'payment.failed';
+    const authorizedEvent = payload.event === 'payment.authorized';
+    if ((successEvent || failedEvent || authorizedEvent) && rzpOrderId && rzpPaymentId) {
+      if (eventOrderId && payEntity?.order_id && eventOrderId !== payEntity.order_id) {
         res.status(400).json({ error: 'Razorpay order entities do not match.' });
         return;
       }
-      const result = await finalizeRazorpayPayment({
-        expectedMode: mode,
-        razorpayOrderId: rzpOrderId,
-        razorpayPaymentId: rzpPaymentId,
-        webhookEventId: eventId,
-        webhookEventType: payload.event,
-        paidAmountPaise: payEntity?.amount,
-        paidCurrency: payEntity?.currency,
-      });
-      console.info(
-        `[Razorpay] Webhook ${payload.event} processed: order=${result.order.orderNumber} alreadyProcessed=${result.alreadyProcessed}`,
-      );
-    } else if (payload.event === 'payment.failed' && rzpOrderId) {
+
       const payment = await prisma.payment.findUnique({
         where: { razorpayOrderId: rzpOrderId },
         include: {
-          order: { select: { id: true, orderNumber: true, paymentStatus: true } },
+          order: {
+            select: { id: true, orderNumber: true, paymentStatus: true, status: true },
+          },
         },
       });
       if (payment && payment.razorpayMode === mode) {
-        const failureReason =
-          payEntity?.error_description || 'Razorpay webhook payment.failed';
-        const result = await prisma.$transaction(async (tx) => {
-          if (eventId) {
-            const eventClaim = await tx.razorpayWebhookEvent.createMany({
-              data: [
-                {
-                  id: eventId,
-                  eventType: 'payment.failed',
-                  orderId: payment.orderId,
-                },
-              ],
-              skipDuplicates: true,
-            });
-            if (eventClaim.count === 0) return { duplicate: true, notify: false };
-          }
-
-          const current = await tx.payment.findUniqueOrThrow({
-            where: { id: payment.id },
-            include: { order: { select: { paymentStatus: true } } },
-          });
-          if (
-            current.razorpayMode !== mode ||
-            current.status === 'CAPTURED' ||
-            current.order.paymentStatus === 'PAID'
-          ) {
-            return { duplicate: false, notify: false };
-          }
-
-          const updated = await tx.payment.updateMany({
-            where: {
-              id: current.id,
-              status: { notIn: ['FAILED', 'CAPTURED'] },
-              razorpayMode: mode,
-            },
-            data: { status: 'FAILED', failureReason },
-          });
-          if (updated.count === 0) return { duplicate: false, notify: false };
-
-          const activePayments = await tx.payment.count({
-            where: { orderId: payment.orderId, status: 'INITIATED' },
-          });
-          let notify = false;
-          if (activePayments === 0) {
-            const failedOrder = await tx.order.updateMany({
-              where: { id: payment.orderId, paymentStatus: { not: 'PAID' } },
-              data: { paymentStatus: 'FAILED' },
-            });
-            notify = failedOrder.count === 1;
-          }
-          return { duplicate: false, notify };
+        const result = await reconcileRazorpayPayment({
+          mode,
+          payment: {
+            ...payment,
+            razorpayOrderId: payment.razorpayOrderId,
+            order: payment.order,
+          },
+          paymentId: rzpPaymentId,
+          allowCapture: authorizedEvent,
+          ...(eventId && (successEvent || failedEvent)
+            ? { webhookEvent: { id: eventId, eventType: payload.event! } }
+            : {}),
         });
-
-        if (result.duplicate) {
-          res.json({ status: 'ok', duplicate: true });
-          return;
-        }
         console.info(
-          `[Razorpay] Webhook payment.failed processed: order=${payment.order.orderNumber} rzpOrder=${rzpOrderId}`,
+          `[Razorpay] Webhook ${payload.event} processed: order=${payment.order.orderNumber} result=${result.status}`,
         );
-        if (result.notify) {
-          await notifyPaymentFailure(
-            payment.orderId,
-            failureReason,
-          ).catch((err) => {
+        if (result.status === 'failed') {
+          await notifyPaymentFailure(payment.orderId, result.message).catch((err) => {
             console.error('WhatsApp webhook payment failure dispatch failed:', err);
           });
         }

@@ -290,6 +290,72 @@ export async function reserveInventoryAtomic(
   }
 }
 
+export async function reserveRazorpayPaymentInventoryAtomic(
+  tx: Prisma.TransactionClient,
+  paymentId: string,
+  orderId: string,
+  items: Array<{
+    inventoryId?: string | null;
+    productId: string;
+    variantId: string | null;
+    quantity: number;
+    productName: string;
+  }>,
+  notePrefix: string,
+) {
+  const claimed = await tx.payment.updateMany({
+    where: {
+      id: paymentId,
+      orderId,
+      OR: [{ stockReservedAt: null }, { stockReleasedAt: { not: null } }],
+    },
+    data: { stockReservedAt: new Date(), stockReleasedAt: null },
+  });
+
+  if (claimed.count === 0) {
+    const payment = await tx.payment.findUnique({
+      where: { id: paymentId },
+      select: { orderId: true, stockReservedAt: true, stockReleasedAt: true },
+    });
+    if (
+      payment?.orderId === orderId &&
+      payment.stockReservedAt &&
+      !payment.stockReleasedAt
+    ) {
+      return false;
+    }
+    throw new CheckoutError(
+      'Payment stock reservation could not be claimed safely.',
+      409,
+      'STOCK_RESERVATION_CONFLICT',
+    );
+  }
+
+  await reserveInventoryAtomic(tx, items, orderId, notePrefix);
+  return true;
+}
+
+export async function releaseRazorpayPaymentInventoryAtomic(
+  tx: Prisma.TransactionClient,
+  paymentId: string,
+  orderId: string,
+  note: string,
+) {
+  const released = await tx.payment.updateMany({
+    where: {
+      id: paymentId,
+      orderId,
+      stockReservedAt: { not: null },
+      stockReleasedAt: null,
+    },
+    data: { stockReleasedAt: new Date() },
+  });
+
+  if (released.count === 0) return false;
+  await releaseInventoryAtomic(tx, orderId, note);
+  return true;
+}
+
 /**
  * Atomically releases reserved stock when an order is cancelled before dispatch.
  */
@@ -387,20 +453,22 @@ export async function finalizeRazorpayPayment(params: {
       }
     }
 
-    // Idempotent return if this payment or order is already captured/paid
-    if (
-      (payment.status === 'CAPTURED' && payment.order.paymentStatus === 'PAID') ||
-      payment.order.paymentStatus === 'PAID'
-    ) {
+    if (payment.order.paymentStatus === 'PAID') {
+      if (
+        payment.status !== 'CAPTURED' ||
+        payment.razorpayPaymentId !== params.razorpayPaymentId
+      ) {
+        await tx.payment.updateMany({
+          where: { id: payment.id, status: { not: 'CAPTURED' } },
+          data: {
+            status: 'CAPTURED',
+            razorpayPaymentId: params.razorpayPaymentId,
+            failureReason:
+              'Additional Razorpay capture recorded after the order was paid; manual refund review required.',
+          },
+        });
+      }
       return { order: payment.order, alreadyProcessed: true };
-    }
-
-    if (payment.order.status === 'CANCELLED') {
-      throw new CheckoutError(
-        'Cannot capture payment for a cancelled order.',
-        409,
-        'ORDER_CANCELLED',
-      );
     }
 
     if (
@@ -426,13 +494,25 @@ export async function finalizeRazorpayPayment(params: {
       where: {
         id: payment.order.id,
         paymentStatus: { not: 'PAID' },
-        status: { not: 'CANCELLED' },
       },
       data: { status: 'CONFIRMED', paymentStatus: 'PAID' },
     });
     if (paidOrder.count === 0) {
       return { order: payment.order, alreadyProcessed: true };
     }
+
+    await reserveRazorpayPaymentInventoryAtomic(
+      tx,
+      payment.id,
+      payment.order.id,
+      payment.order.items.map((it) => ({
+        productId: it.productId,
+        variantId: it.variantId,
+        quantity: it.quantity,
+        productName: it.productName,
+      })),
+      `Razorpay payment ${params.razorpayPaymentId}`,
+    );
 
     const capturedPayment = await tx.payment.updateMany({
       where: {
@@ -447,22 +527,9 @@ export async function finalizeRazorpayPayment(params: {
         ...(params.razorpaySignature ? { razorpaySignature: params.razorpaySignature } : {}),
       },
     });
-    if (capturedPayment.count !== 1) {
+    if (capturedPayment.count !== 1 && payment.status !== 'CAPTURED') {
       throw new CheckoutError('Payment was already finalized.', 409, 'PAYMENT_ALREADY_FINALIZED');
     }
-
-    // Reserve stock atomically ONLY upon verified payment success
-    await reserveInventoryAtomic(
-      tx,
-      payment.order.items.map((it) => ({
-        productId: it.productId,
-        variantId: it.variantId,
-        quantity: it.quantity,
-        productName: it.productName,
-      })),
-      payment.order.id,
-      `Razorpay payment ${params.razorpayPaymentId}`,
-    );
 
     const updatedOrder = await tx.order.update({
       where: { id: payment.order.id },

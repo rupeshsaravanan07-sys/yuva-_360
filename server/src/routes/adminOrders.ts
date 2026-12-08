@@ -5,10 +5,14 @@ import { env, isWhatsAppConfigured } from '../config/env';
 import { prisma } from '../lib/prisma';
 import { requireAdminAuth } from '../middleware/auth';
 import { validateBody } from '../middleware/validate';
-import { releaseInventoryAtomic } from '../services/checkoutService';
+import { CheckoutError, releaseInventoryAtomic } from '../services/checkoutService';
 import { generateInvoicePdfBuffer } from '../services/invoiceService';
 import { getReminderSchedulerStatus, runDeliveryReminders } from '../services/reminderService';
 import { notifyOrderStatusChange, retryWhatsappLog } from '../services/whatsappService';
+import {
+  reconcileRazorpayOrderForAdmin,
+  resolveRazorpayCancellation,
+} from './checkout';
 
 const router = Router();
 router.use(requireAdminAuth(['SUPER_ADMIN', 'ADMIN']));
@@ -163,6 +167,67 @@ router.get('/orders', async (req, res) => {
   res.json({ orders });
 });
 
+router.get('/orders/payments/reconciliation', async (req, res) => {
+  const parsedPage = z.coerce.number().int().min(1).safeParse(req.query.page ?? 1);
+  if (!parsedPage.success) {
+    res.status(400).json({ error: 'Page must be a positive integer.' });
+    return;
+  }
+  const pageSize = 100;
+  const skip = (parsedPage.data - 1) * pageSize;
+  const where: Prisma.PaymentWhereInput = {
+    method: 'RAZORPAY',
+    status: { in: ['INITIATED', 'AUTHORIZED', 'CANCEL_PENDING', 'CAPTURE_PENDING', 'CAPTURED'] },
+    order: { paymentStatus: { not: 'PAID' } },
+  };
+  const [payments, totalCount] = await Promise.all([
+    prisma.payment.findMany({
+      where,
+      orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
+      skip,
+      take: pageSize,
+      select: {
+        id: true,
+        orderId: true,
+        status: true,
+        amount: true,
+        currency: true,
+        razorpayMode: true,
+        updatedAt: true,
+        order: {
+          select: {
+            orderNumber: true,
+            paymentStatus: true,
+            status: true,
+          },
+        },
+      },
+    }),
+    prisma.payment.count({ where }),
+  ]);
+  res.json({
+    payments,
+    page: parsedPage.data,
+    pageSize,
+    totalCount,
+    hasMore: skip + payments.length < totalCount,
+  });
+});
+
+router.post('/orders/:id/payments/reconcile', async (req, res) => {
+  try {
+    const result = await reconcileRazorpayOrderForAdmin(String(req.params.id));
+    res.status(result.outcome === 'UNRESOLVED' ? 202 : 200).json(result);
+  } catch (error) {
+    if (error instanceof CheckoutError) {
+      res.status(error.statusCode).json({ error: error.message, code: error.code });
+      return;
+    }
+    console.error('Admin Razorpay reconciliation error:', error);
+    res.status(500).json({ error: 'Unable to reconcile Razorpay payment.' });
+  }
+});
+
 // GET /api/admin/orders/:id
 router.get('/orders/:id', async (req, res) => {
   const order = await prisma.order.findUnique({
@@ -211,8 +276,39 @@ router.patch('/orders/:id/status', validateBody(updateOrderStatusSchema), async 
       return;
     }
 
+    if (nextStatus === 'CANCELLED' && order.paymentMethod === 'RAZORPAY') {
+      const resolution = await resolveRazorpayCancellation(order.id);
+      if (resolution.status === 'paid') {
+        res.status(409).json({
+          error: 'Payment has been captured. Reconcile or refund it before cancelling the order.',
+          code: 'PAYMENT_ALREADY_CAPTURED',
+        });
+        return;
+      }
+      if (resolution.status === 'pending') {
+        res.status(409).json({
+          error: resolution.message || 'Payment is still being reconciled.',
+          code: 'PAYMENT_RECONCILIATION_PENDING',
+        });
+        return;
+      }
+    }
+
     const updated = await prisma.$transaction(async (tx) => {
       if (nextStatus === 'CANCELLED') {
+        const changed = await tx.order.updateMany({
+          where: {
+            id: order.id,
+            status: order.status,
+            paymentStatus: order.paymentStatus,
+          },
+          data: {
+            status: nextStatus,
+            ...(reason ? { cancellationReason: reason } : {}),
+          },
+        });
+        if (changed.count !== 1) return null;
+
         if (order.paymentStatus === 'PAID' || order.paymentStatus === 'COD_PENDING_COLLECTION') {
           await releaseInventoryAtomic(
             tx,
@@ -220,6 +316,10 @@ router.patch('/orders/:id/status', validateBody(updateOrderStatusSchema), async 
             `Cancelled by admin ${req.admin!.email}${reason ? `: ${reason}` : ''}`,
           );
         }
+        return tx.order.findUniqueOrThrow({
+          where: { id: order.id },
+          include: { items: true, payments: true, invoice: true },
+        });
       }
 
       // Convert reservedStock -> soldQuantity & deduct currentStock upon delivery
@@ -265,7 +365,6 @@ router.patch('/orders/:id/status', validateBody(updateOrderStatusSchema), async 
         where: { id: order.id },
         data: {
           status: nextStatus,
-          ...(nextStatus === 'CANCELLED' && reason ? { cancellationReason: reason } : {}),
           ...(nextStatus === 'DELIVERED' && order.paymentMethod === 'COD'
             ? { paymentStatus: 'PAID' }
             : {}),
@@ -273,6 +372,14 @@ router.patch('/orders/:id/status', validateBody(updateOrderStatusSchema), async 
         include: { items: true, payments: true, invoice: true },
       });
     });
+
+    if (!updated) {
+      res.status(409).json({
+        error: 'The order payment or status changed while cancellation was being processed.',
+        code: 'ORDER_STATE_CHANGED',
+      });
+      return;
+    }
 
     res.json({ order: updated });
     notifyOrderStatusChange(updated.id, nextStatus).catch((err) => {

@@ -6,13 +6,89 @@ import { createApp } from '../src/app';
 import { env } from '../src/config/env';
 import { prisma } from '../src/lib/prisma';
 import { signAdminToken } from '../src/middleware/auth';
-import { setRazorpayOrderCreator } from '../src/routes/checkout';
+import {
+  setRazorpayOrderCreator,
+  setRazorpayPaymentFinalizer,
+  setRazorpayPaymentGateway,
+  type RazorpayPaymentSnapshot,
+} from '../src/routes/checkout';
 import { seedBaseData } from '../../prisma/seed';
 
 const app = createApp();
 
 function signHmac(message: string, secret: string) {
   return crypto.createHmac('sha256', secret).update(message).digest('hex');
+}
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+let beforeGatewayFetch: ((paymentId: string) => Promise<void>) | undefined;
+let beforeGatewayOrderPayments: ((orderId: string) => Promise<void>) | undefined;
+let beforeGatewayCapture: ((paymentId: string) => Promise<void>) | undefined;
+
+const mockGatewayPayments = new Map<
+  string,
+  {
+    payment: RazorpayPaymentSnapshot;
+    captureStatus?: string;
+    captureCalls: number;
+    fetchFailures: number;
+    captureFailures: number;
+  }
+>();
+
+function setMockGatewayPayment(
+  paymentId: string,
+  orderId: string,
+  amount: number,
+  status: string,
+  captureStatus?: string,
+) {
+  mockGatewayPayments.set(paymentId, {
+    payment: { id: paymentId, order_id: orderId, amount, currency: 'INR', status },
+    captureStatus,
+    captureCalls: 0,
+    fetchFailures: 0,
+    captureFailures: 0,
+  });
+}
+
+async function createRazorpayOrderForTest(params: {
+  token: string;
+  userId: string;
+  productId: string;
+  variantId: string;
+  addressId: string;
+  key: string;
+}) {
+  const { token, userId, productId, variantId, addressId, key } = params;
+  await prisma.inventory.updateMany({
+    where: { productId, variantId },
+    data: { currentStock: 5, reservedStock: 0 },
+  });
+  await prisma.cartItem.deleteMany({ where: { cart: { userId } } });
+  await request(app)
+    .post('/api/cart/items')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ productId, variantId, quantity: 1 });
+  setRazorpayOrderCreator(async () => ({ id: `order_${key}_${Date.now()}` }));
+  const response = await request(app)
+    .post('/api/checkout/razorpay/create-order')
+    .set('Authorization', `Bearer ${token}`)
+    .send({ addressId, idempotencyKey: `${key}-${Date.now()}` });
+  expect(response.status).toBe(201);
+  return response.body as {
+    orderId: string;
+    orderNumber: string;
+    razorpayOrderId: string;
+    amountPaise: number;
+  };
 }
 
 describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic Inventory', () => {
@@ -41,6 +117,38 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
   beforeAll(async () => {
     process.env.NODE_ENV = 'test';
     await seedBaseData();
+    setRazorpayPaymentGateway({
+      fetch: async (paymentId) => {
+        const record = mockGatewayPayments.get(paymentId);
+        if (!record) throw new Error('Mock Razorpay payment was not configured.');
+        await beforeGatewayFetch?.(paymentId);
+        if (record.fetchFailures > 0) {
+          record.fetchFailures -= 1;
+          throw new Error('Simulated Razorpay status lookup failure.');
+        }
+        return { ...record.payment };
+      },
+      fetchOrderPayments: async (orderId) => {
+        await beforeGatewayOrderPayments?.(orderId);
+        return [...mockGatewayPayments.values()]
+          .filter((record) => record.payment.order_id === orderId)
+          .map((record) => ({ ...record.payment }));
+      },
+      capture: async (paymentId) => {
+        const record = mockGatewayPayments.get(paymentId);
+        if (!record) throw new Error('Mock Razorpay payment was not configured.');
+        record.captureCalls += 1;
+        await beforeGatewayCapture?.(paymentId);
+        if (record.captureFailures > 0) {
+          record.captureFailures -= 1;
+          record.payment.status = record.captureStatus || 'authorized';
+          record.fetchFailures = Math.max(record.fetchFailures, 1);
+          throw new Error('Simulated Razorpay capture timeout.');
+        }
+        record.payment.status = record.captureStatus || 'captured';
+        return { ...record.payment };
+      },
+    });
 
     // Clean up any leftover test users from interrupted runs
     await prisma.order
@@ -178,7 +286,12 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
   });
 
   afterEach(() => {
+    beforeGatewayFetch = undefined;
+    beforeGatewayOrderPayments = undefined;
+    beforeGatewayCapture = undefined;
     setRazorpayOrderCreator(undefined);
+    setRazorpayPaymentFinalizer(undefined);
+    mockGatewayPayments.clear();
     env.razorpayKeyId = 'rzp_test_local_key';
     env.razorpayKeySecret = 'rzp_test_local_secret_123456';
     env.razorpayMode = 'test';
@@ -188,6 +301,8 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
 
   afterAll(async () => {
     setRazorpayOrderCreator(undefined);
+    setRazorpayPaymentFinalizer(undefined);
+    setRazorpayPaymentGateway(undefined);
     env.razorpayKeyId = origKeyId;
     env.razorpayKeySecret = origKeySecret;
     env.razorpayWebhookSecret = origWebhookSecret;
@@ -330,6 +445,7 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
 
     // Valid HMAC-SHA256 signature succeeds and reserves 1 unit atomically
     const validSig = signHmac(`${rzpOrderId}|${rzpPaymentId}`, env.razorpayKeySecret);
+    setMockGatewayPayment(rzpPaymentId, rzpOrderId, 204900, 'captured');
     const okVerify = await request(app)
       .post('/api/checkout/razorpay/verify')
       .set('Authorization', `Bearer ${token1}`)
@@ -374,9 +490,883 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
     expect(invAfterWh.reservedStock).toBe(1);
   });
 
+  it('keeps authorized payments pending until Razorpay confirms capture and marks fetched failures failed', async () => {
+    await prisma.inventory.update({
+      where: { id: inventoryId },
+      data: { currentStock: 5, reservedStock: 0 },
+    });
+
+    const authorizedOrderId = `order_authorized_${Date.now()}`;
+    const authorizedPaymentId = `pay_authorized_${Date.now()}`;
+    const authorizedOrder = await prisma.order.create({
+      data: {
+        orderNumber: `ORD-AUTH-${Date.now()}`,
+        userId: user1Id,
+        status: 'ORDER_PLACED',
+        paymentMethod: 'RAZORPAY',
+        paymentStatus: 'PENDING',
+        subtotal: 2000,
+        deliveryCharge: 49,
+        totalAmount: 2049,
+        shippingAddressJson: '{}',
+        deliveryPincode: '600001',
+        items: {
+          create: {
+            productId,
+            variantId,
+            productName: 'Phase3 Match Ball',
+            variantLabel: 'Size 5',
+            quantity: 1,
+            unitPrice: 2000,
+            lineTotal: 2000,
+          },
+        },
+        payments: {
+          create: {
+            method: 'RAZORPAY',
+            status: 'INITIATED',
+            amount: 2049,
+            razorpayMode: 'test',
+            razorpayOrderId: authorizedOrderId,
+          },
+        },
+      },
+    });
+    setMockGatewayPayment(
+      authorizedPaymentId,
+      authorizedOrderId,
+      204900,
+      'authorized',
+      'authorized',
+    );
+    const authorizedSignature = signHmac(
+      `${authorizedOrderId}|${authorizedPaymentId}`,
+      env.razorpayKeySecret,
+    );
+
+    const awaitingCapture = await request(app)
+      .post('/api/checkout/razorpay/verify')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({
+        orderId: authorizedOrder.id,
+        razorpayOrderId: authorizedOrderId,
+        razorpayPaymentId: authorizedPaymentId,
+        razorpaySignature: authorizedSignature,
+      });
+    expect(awaitingCapture.status).toBe(202);
+    expect(awaitingCapture.body.paymentStatus).toBe('PENDING');
+    expect(
+      (await prisma.order.findUniqueOrThrow({ where: { id: authorizedOrder.id } })).paymentStatus,
+    ).toBe('PENDING');
+    expect(
+      (await prisma.payment.findUniqueOrThrow({ where: { razorpayOrderId: authorizedOrderId } }))
+        .status,
+    ).toBe('CAPTURE_PENDING');
+    expect(
+      (await prisma.inventory.findUniqueOrThrow({ where: { id: inventoryId } })).reservedStock,
+    ).toBe(1);
+    expect(
+      await prisma.invoice.findUnique({ where: { orderId: authorizedOrder.id } }),
+    ).toBeNull();
+    expect(mockGatewayPayments.get(authorizedPaymentId)?.captureCalls).toBe(1);
+
+    const duplicateAuthorizedVerify = await request(app)
+      .post('/api/checkout/razorpay/verify')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({
+        orderId: authorizedOrder.id,
+        razorpayOrderId: authorizedOrderId,
+        razorpayPaymentId: authorizedPaymentId,
+        razorpaySignature: authorizedSignature,
+      });
+    expect(duplicateAuthorizedVerify.status).toBe(202);
+    expect(mockGatewayPayments.get(authorizedPaymentId)?.captureCalls).toBe(1);
+
+    const gatewayRecord = mockGatewayPayments.get(authorizedPaymentId)!;
+    gatewayRecord.payment.status = 'captured';
+    const capturedEvent = JSON.stringify({
+      event: 'payment.captured',
+      payload: {
+        payment: {
+          entity: {
+            id: authorizedPaymentId,
+            order_id: authorizedOrderId,
+            amount: 204900,
+            currency: 'INR',
+          },
+        },
+      },
+    });
+    const eventId = `evt_authorized_captured_${Date.now()}`;
+    const postCapturedEvent = () =>
+      request(app)
+        .post('/api/checkout/razorpay/webhook')
+        .set('Content-Type', 'application/json')
+        .set('x-razorpay-signature', signHmac(capturedEvent, env.razorpayTestWebhookSecret))
+        .set('x-razorpay-event-id', eventId)
+        .send(capturedEvent);
+    expect((await postCapturedEvent()).status).toBe(200);
+    expect((await postCapturedEvent()).status).toBe(200);
+    const finalizedAuthorizedOrder = await prisma.order.findUniqueOrThrow({
+      where: { id: authorizedOrder.id },
+      include: { invoice: true },
+    });
+    expect(finalizedAuthorizedOrder.paymentStatus).toBe('PAID');
+    expect(finalizedAuthorizedOrder.invoice).not.toBeNull();
+    expect(
+      (await prisma.inventory.findUniqueOrThrow({ where: { id: inventoryId } })).reservedStock,
+    ).toBe(1);
+
+    const failedOrderId = `order_failed_${Date.now()}`;
+    const failedPaymentId = `pay_failed_${Date.now()}`;
+    const failedOrder = await prisma.order.create({
+      data: {
+        orderNumber: `ORD-FAILED-${Date.now()}`,
+        userId: user2Id,
+        status: 'ORDER_PLACED',
+        paymentMethod: 'RAZORPAY',
+        paymentStatus: 'PENDING',
+        subtotal: 2000,
+        deliveryCharge: 49,
+        totalAmount: 2049,
+        shippingAddressJson: '{}',
+        deliveryPincode: '600001',
+        items: {
+          create: {
+            productId,
+            variantId,
+            productName: 'Phase3 Match Ball',
+            variantLabel: 'Size 5',
+            quantity: 1,
+            unitPrice: 2000,
+            lineTotal: 2000,
+          },
+        },
+        payments: {
+          create: {
+            method: 'RAZORPAY',
+            status: 'INITIATED',
+            amount: 2049,
+            razorpayMode: 'test',
+            razorpayOrderId: failedOrderId,
+          },
+        },
+      },
+    });
+    setMockGatewayPayment(failedPaymentId, failedOrderId, 204900, 'failed');
+    const failedSignature = signHmac(
+      `${failedOrderId}|${failedPaymentId}`,
+      env.razorpayKeySecret,
+    );
+    const failedVerification = await request(app)
+      .post('/api/checkout/razorpay/verify')
+      .set('Authorization', `Bearer ${token2}`)
+      .send({
+        orderId: failedOrder.id,
+        razorpayOrderId: failedOrderId,
+        razorpayPaymentId: failedPaymentId,
+        razorpaySignature: failedSignature,
+      });
+    expect(failedVerification.status).toBe(402);
+    expect(failedVerification.body.paymentStatus).toBe('FAILED');
+    expect(
+      (await prisma.order.findUniqueOrThrow({ where: { id: failedOrder.id } })).paymentStatus,
+    ).toBe('FAILED');
+    expect(
+      (await prisma.inventory.findUniqueOrThrow({ where: { id: inventoryId } })).reservedStock,
+    ).toBe(1);
+    await prisma.inventory.update({
+      where: { id: inventoryId },
+      data: { currentStock: 3, reservedStock: 1 },
+    });
+  });
+
+  it('keeps cancellation from racing an authorized payment or a confirmed capture', async () => {
+    const authorizedOrder = await createRazorpayOrderForTest({
+      token: token1,
+      userId: user1Id,
+      productId,
+      variantId,
+      addressId: addrChennaiId,
+      key: 'cancel-auth',
+    });
+    const authorizedPaymentId = `pay_cancel_auth_${Date.now()}`;
+    setMockGatewayPayment(
+      authorizedPaymentId,
+      authorizedOrder.razorpayOrderId,
+      authorizedOrder.amountPaise,
+      'authorized',
+    );
+
+    const authCancel = await request(app)
+      .post(`/api/orders/${authorizedOrder.orderId}/cancel`)
+      .set('Authorization', `Bearer ${token1}`)
+      .send({ reason: 'Test cancellation during authorization' });
+    expect(authCancel.status).toBe(409);
+    expect(authCancel.body.code).toBe('PAYMENT_RECONCILIATION_PENDING');
+    expect(
+      (await prisma.order.findUniqueOrThrow({ where: { id: authorizedOrder.orderId } })).status,
+    ).not.toBe('CANCELLED');
+    expect(
+      (await prisma.payment.findUniqueOrThrow({
+        where: { razorpayOrderId: authorizedOrder.razorpayOrderId },
+      })).status,
+    ).toBe('AUTHORIZED');
+    expect(mockGatewayPayments.get(authorizedPaymentId)?.captureCalls).toBe(0);
+
+    const capturedOrder = await createRazorpayOrderForTest({
+      token: token2,
+      userId: user2Id,
+      productId,
+      variantId,
+      addressId: addrUser2Id,
+      key: 'cancel-captured',
+    });
+    const capturedPaymentId = `pay_cancel_captured_${Date.now()}`;
+    setMockGatewayPayment(
+      capturedPaymentId,
+      capturedOrder.razorpayOrderId,
+      capturedOrder.amountPaise,
+      'captured',
+    );
+
+    const capturedCancel = await request(app)
+      .post(`/api/orders/${capturedOrder.orderId}/cancel`)
+      .set('Authorization', `Bearer ${token2}`)
+      .send({ reason: 'Test cancellation after capture' });
+    expect(capturedCancel.status).toBe(409);
+    expect(capturedCancel.body.code).toBe('PAYMENT_ALREADY_CAPTURED');
+    const paid = await prisma.order.findUniqueOrThrow({
+      where: { id: capturedOrder.orderId },
+      include: { invoice: true },
+    });
+    expect(paid.status).toBe('CONFIRMED');
+    expect(paid.paymentStatus).toBe('PAID');
+    expect(paid.invoice).not.toBeNull();
+    expect(
+      (await prisma.inventory.findUniqueOrThrow({ where: { id: inventoryId } })).reservedStock,
+    ).toBe(1);
+  });
+
+  it('overlaps cancellation with authorization and keeps the order uncancelled', async () => {
+    const order = await createRazorpayOrderForTest({
+      token: token1,
+      userId: user1Id,
+      productId,
+      variantId,
+      addressId: addrChennaiId,
+      key: 'cancel-auth-overlap',
+    });
+    const paymentId = `pay_cancel_overlap_${Date.now()}`;
+    setMockGatewayPayment(paymentId, order.razorpayOrderId, order.amountPaise, 'authorized');
+
+    const fetchEntered = deferred();
+    const releaseFetch = deferred();
+    let pauseOnce = true;
+    beforeGatewayOrderPayments = async () => {
+      if (!pauseOnce) return;
+      pauseOnce = false;
+      fetchEntered.resolve();
+      await releaseFetch.promise;
+    };
+
+    const cancellation = request(app)
+      .post(`/api/orders/${order.orderId}/cancel`)
+      .set('Authorization', `Bearer ${token1}`)
+      .send({ reason: 'Concurrent authorization test' })
+      .then((response) => response);
+    await fetchEntered.promise;
+
+    const verification = request(app)
+      .post('/api/checkout/razorpay/verify')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({
+        orderId: order.orderId,
+        razorpayOrderId: order.razorpayOrderId,
+        razorpayPaymentId: paymentId,
+        razorpaySignature: signHmac(
+          `${order.razorpayOrderId}|${paymentId}`,
+          env.razorpayKeySecret,
+        ),
+      })
+      .then((response) => response);
+    expect((await verification).status).toBe(202);
+    releaseFetch.resolve();
+    const cancelResponse = await cancellation;
+
+    expect(cancelResponse.status).toBe(409);
+    expect(mockGatewayPayments.get(paymentId)?.captureCalls).toBe(0);
+    const persistedOrder = await prisma.order.findUniqueOrThrow({
+      where: { id: order.orderId },
+    });
+    expect(persistedOrder.status).not.toBe('CANCELLED');
+  });
+
+  it('does not issue capture from a captured webhook when fetched status is only authorized', async () => {
+    const order = await createRazorpayOrderForTest({
+      token: token1,
+      userId: user1Id,
+      productId,
+      variantId,
+      addressId: addrChennaiId,
+      key: 'stale-captured-webhook',
+    });
+    const paymentId = `pay_stale_captured_${Date.now()}`;
+    setMockGatewayPayment(paymentId, order.razorpayOrderId, order.amountPaise, 'authorized');
+    const body = JSON.stringify({
+      event: 'payment.captured',
+      payload: {
+        payment: {
+          entity: {
+            id: paymentId,
+            order_id: order.razorpayOrderId,
+            amount: order.amountPaise,
+            currency: 'INR',
+          },
+        },
+      },
+    });
+    const capturedWebhook = await request(app)
+      .post('/api/checkout/razorpay/webhook')
+      .set('Content-Type', 'application/json')
+      .set('x-razorpay-signature', signHmac(body, env.razorpayTestWebhookSecret))
+      .set('x-razorpay-event-id', `evt_stale_captured_${order.orderId}`)
+      .send(body);
+
+    expect(capturedWebhook.status).toBe(200);
+    expect(mockGatewayPayments.get(paymentId)?.captureCalls).toBe(0);
+    expect(
+      (await prisma.payment.findUniqueOrThrow({
+        where: { razorpayOrderId: order.razorpayOrderId },
+      })).status,
+    ).toBe('AUTHORIZED');
+    expect(
+      (await prisma.inventory.findUniqueOrThrow({ where: { id: inventoryId } })).reservedStock,
+    ).toBe(0);
+  });
+
+  it('serializes capture with duplicate concurrent webhook finalization', async () => {
+    const order = await createRazorpayOrderForTest({
+      token: token1,
+      userId: user1Id,
+      productId,
+      variantId,
+      addressId: addrChennaiId,
+      key: 'capture-webhook-overlap',
+    });
+    const paymentId = `pay_capture_webhook_${Date.now()}`;
+    setMockGatewayPayment(
+      paymentId,
+      order.razorpayOrderId,
+      order.amountPaise,
+      'authorized',
+    );
+
+    const captureEntered = deferred();
+    const releaseCapture = deferred();
+    let captureCount = 0;
+    beforeGatewayCapture = async () => {
+      captureCount += 1;
+      if (captureCount === 1) {
+        captureEntered.resolve();
+        await releaseCapture.promise;
+      }
+    };
+    const verifyPromise = request(app)
+      .post('/api/checkout/razorpay/verify')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({
+        orderId: order.orderId,
+        razorpayOrderId: order.razorpayOrderId,
+        razorpayPaymentId: paymentId,
+        razorpaySignature: signHmac(
+          `${order.razorpayOrderId}|${paymentId}`,
+          env.razorpayKeySecret,
+        ),
+      })
+      .then((response) => response);
+    await captureEntered.promise;
+
+    const cancellationDuringCapture = await request(app)
+      .post(`/api/orders/${order.orderId}/cancel`)
+      .set('Authorization', `Bearer ${token1}`)
+      .send({ reason: 'Concurrent capture test' });
+    expect(cancellationDuringCapture.status).toBe(409);
+
+    const mock = mockGatewayPayments.get(paymentId)!;
+    mock.payment.status = 'captured';
+    const body = JSON.stringify({
+      event: 'payment.captured',
+      payload: {
+        payment: {
+          entity: {
+            id: paymentId,
+            order_id: order.razorpayOrderId,
+            amount: order.amountPaise,
+            currency: 'INR',
+          },
+        },
+      },
+    });
+    const firstFetch = deferred();
+    const secondFetch = deferred();
+    const releaseWebhookFetches = deferred();
+    let fetchCount = 0;
+    beforeGatewayFetch = async () => {
+      fetchCount += 1;
+      if (fetchCount === 1) firstFetch.resolve();
+      if (fetchCount === 2) secondFetch.resolve();
+      await releaseWebhookFetches.promise;
+    };
+    const postWebhook = () =>
+      request(app)
+        .post('/api/checkout/razorpay/webhook')
+        .set('Content-Type', 'application/json')
+        .set('x-razorpay-signature', signHmac(body, env.razorpayTestWebhookSecret))
+        .set('x-razorpay-event-id', `evt_concurrent_${order.orderId}`)
+        .send(body);
+    const webhookOne = postWebhook().then((response) => response);
+    const webhookTwo = postWebhook().then((response) => response);
+    await Promise.all([firstFetch.promise, secondFetch.promise]);
+    releaseWebhookFetches.resolve();
+    const webhookResponses = await Promise.all([webhookOne, webhookTwo]);
+    expect(webhookResponses.map((response) => response.status)).toEqual([200, 200]);
+
+    releaseCapture.resolve();
+    expect((await verifyPromise).status).toBe(200);
+    const finalized = await prisma.order.findUniqueOrThrow({
+      where: { id: order.orderId },
+      include: { invoice: true },
+    });
+    expect(finalized.paymentStatus).toBe('PAID');
+    expect(finalized.status).not.toBe('CANCELLED');
+    expect(finalized.invoice).not.toBeNull();
+    expect(await prisma.invoice.count({ where: { orderId: order.orderId } })).toBe(1);
+    expect(
+      await prisma.stockMovementHistory.count({
+        where: { orderId: order.orderId, changeType: 'RESERVE' },
+      }),
+    ).toBe(1);
+    expect(mock.captureCalls).toBe(1);
+  });
+
+  it('prevents concurrent Razorpay reservations from overselling limited stock', async () => {
+    const orderOne = await createRazorpayOrderForTest({
+      token: token1,
+      userId: user1Id,
+      productId,
+      variantId,
+      addressId: addrChennaiId,
+      key: 'rzp-stock-race-one',
+    });
+    const orderTwo = await createRazorpayOrderForTest({
+      token: token2,
+      userId: user2Id,
+      productId,
+      variantId,
+      addressId: addrUser2Id,
+      key: 'rzp-stock-race-two',
+    });
+    await prisma.inventory.update({
+      where: { id: inventoryId },
+      data: { currentStock: 1, reservedStock: 0 },
+    });
+    const paymentOne = `pay_stock_one_${Date.now()}`;
+    const paymentTwo = `pay_stock_two_${Date.now()}`;
+    setMockGatewayPayment(
+      paymentOne,
+      orderOne.razorpayOrderId,
+      orderOne.amountPaise,
+      'authorized',
+      'captured',
+    );
+    setMockGatewayPayment(
+      paymentTwo,
+      orderTwo.razorpayOrderId,
+      orderTwo.amountPaise,
+      'authorized',
+      'captured',
+    );
+
+    const captureEntered = deferred();
+    const releaseCapture = deferred();
+    let captureCount = 0;
+    beforeGatewayCapture = async () => {
+      captureCount += 1;
+      if (captureCount === 1) {
+        captureEntered.resolve();
+        await releaseCapture.promise;
+      }
+    };
+    const verify = (session: typeof orderOne, userToken: string, paymentId: string) =>
+      request(app)
+        .post('/api/checkout/razorpay/verify')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({
+          orderId: session.orderId,
+          razorpayOrderId: session.razorpayOrderId,
+          razorpayPaymentId: paymentId,
+          razorpaySignature: signHmac(
+            `${session.razorpayOrderId}|${paymentId}`,
+            env.razorpayKeySecret,
+          ),
+        });
+    const first = verify(orderOne, token1, paymentOne).then((response) => response);
+    const second = verify(orderTwo, token2, paymentTwo).then((response) => response);
+    await captureEntered.promise;
+    const otherResult = await Promise.race([
+      first.then((response) => ({ response, paymentId: paymentOne })),
+      second.then((response) => ({ response, paymentId: paymentTwo })),
+    ]);
+    expect([202, 409]).toContain(otherResult.response.status);
+    if (otherResult.response.status === 409) {
+      expect(otherResult.response.body.code).toBe('CONCURRENT_STOCK_CONFLICT');
+    }
+    expect(mockGatewayPayments.get(otherResult.paymentId)?.captureCalls).toBe(0);
+    releaseCapture.resolve();
+    const responses = await Promise.all([first, second]);
+    expect(responses.filter((response) => response.status === 200)).toHaveLength(1);
+    const inventory = await prisma.inventory.findUniqueOrThrow({ where: { id: inventoryId } });
+    expect(inventory.reservedStock).toBe(1);
+    expect(inventory.reservedStock).toBeLessThanOrEqual(inventory.currentStock);
+  });
+
+  it('provides authenticated admin reconciliation and deduplicates customer/admin recovery', async () => {
+    const order = await createRazorpayOrderForTest({
+      token: token1,
+      userId: user1Id,
+      productId,
+      variantId,
+      addressId: addrChennaiId,
+      key: 'admin-reconcile-race',
+    });
+    const paymentId = `pay_admin_reconcile_${Date.now()}`;
+    setMockGatewayPayment(
+      paymentId,
+      order.razorpayOrderId,
+      order.amountPaise,
+      'authorized',
+    );
+    const mock = mockGatewayPayments.get(paymentId)!;
+    mock.captureFailures = 1;
+    const verifyResponse = await request(app)
+      .post('/api/checkout/razorpay/verify')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({
+        orderId: order.orderId,
+        razorpayOrderId: order.razorpayOrderId,
+        razorpayPaymentId: paymentId,
+        razorpaySignature: signHmac(
+          `${order.razorpayOrderId}|${paymentId}`,
+          env.razorpayKeySecret,
+        ),
+      });
+    expect(verifyResponse.status).toBe(202);
+
+    const customerDenied = await request(app)
+      .post(`/api/admin/orders/${order.orderId}/payments/reconcile`)
+      .set('Authorization', `Bearer ${token1}`);
+    expect(customerDenied.status).toBe(403);
+    const wrongOwner = await request(app)
+      .post('/api/checkout/razorpay/reconcile')
+      .set('Authorization', `Bearer ${token2}`)
+      .send({ orderId: order.orderId });
+    expect(wrongOwner.status).toBe(404);
+
+    const adminList = await request(app)
+      .get('/api/admin/orders/payments/reconciliation')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(adminList.status).toBe(200);
+    const savedPayment = await prisma.payment.findUniqueOrThrow({
+      where: { razorpayOrderId: order.razorpayOrderId },
+    });
+    expect(adminList.body.payments.some((payment: { id: string }) =>
+      payment.id === savedPayment.id,
+    )).toBe(true);
+
+    mock.fetchFailures = 1;
+    const unresolvedResolution = await request(app)
+      .post(`/api/admin/orders/${order.orderId}/payments/reconcile`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(unresolvedResolution.status).toBe(202);
+    expect(unresolvedResolution.body.outcome).toBe('UNRESOLVED');
+    expect(
+      (await prisma.inventory.findUniqueOrThrow({ where: { id: inventoryId } })).reservedStock,
+    ).toBe(1);
+
+    const authorizedResolution = await request(app)
+      .post(`/api/admin/orders/${order.orderId}/payments/reconcile`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(authorizedResolution.status).toBe(200);
+    expect(authorizedResolution.body.outcome).toBe('AUTHORIZED');
+    expect(authorizedResolution.body.message).toContain('previous capture request remains unresolved');
+    expect(mock.captureCalls).toBe(1);
+    expect(
+      (await prisma.payment.findUniqueOrThrow({
+        where: { razorpayOrderId: order.razorpayOrderId },
+      })).status,
+    ).toBe('CAPTURE_PENDING');
+
+    mock.payment.status = 'captured';
+    const firstFetch = deferred();
+    const secondFetch = deferred();
+    const releaseFetches = deferred();
+    let fetchCount = 0;
+    beforeGatewayFetch = async () => {
+      fetchCount += 1;
+      if (fetchCount === 1) firstFetch.resolve();
+      if (fetchCount === 2) secondFetch.resolve();
+      await releaseFetches.promise;
+    };
+    const customerRecovery = request(app)
+      .post('/api/checkout/razorpay/reconcile')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({ orderId: order.orderId })
+      .then((response) => response);
+    const adminRecovery = request(app)
+      .post(`/api/admin/orders/${order.orderId}/payments/reconcile`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .then((response) => response);
+    await Promise.all([firstFetch.promise, secondFetch.promise]);
+    releaseFetches.resolve();
+    const [customerResult, adminResult] = await Promise.all([
+      customerRecovery,
+      adminRecovery,
+    ]);
+    expect(customerResult.status).toBe(200);
+    expect(customerResult.body.paymentStatus).toBe('PAID');
+    expect(adminResult.status).toBe(200);
+    expect(adminResult.body.outcome).toBe('CAPTURED');
+    expect(mock.captureCalls).toBe(1);
+    expect(await prisma.invoice.count({ where: { orderId: order.orderId } })).toBe(1);
+    expect(
+      await prisma.stockMovementHistory.count({
+        where: { orderId: order.orderId, changeType: 'RESERVE' },
+      }),
+    ).toBe(1);
+  });
+
+  it('does not request capture when atomic stock reservation fails', async () => {
+    const order = await createRazorpayOrderForTest({
+      token: token1,
+      userId: user1Id,
+      productId,
+      variantId,
+      addressId: addrChennaiId,
+      key: 'stock-before-capture',
+    });
+    const paymentId = `pay_stock_race_${Date.now()}`;
+    setMockGatewayPayment(paymentId, order.razorpayOrderId, order.amountPaise, 'authorized');
+    await prisma.inventory.update({
+      where: { id: inventoryId },
+      data: { reservedStock: 5 },
+    });
+    const signature = signHmac(
+      `${order.razorpayOrderId}|${paymentId}`,
+      env.razorpayKeySecret,
+    );
+
+    const response = await request(app)
+      .post('/api/checkout/razorpay/verify')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({
+        orderId: order.orderId,
+        razorpayOrderId: order.razorpayOrderId,
+        razorpayPaymentId: paymentId,
+        razorpaySignature: signature,
+      });
+    expect(response.status).toBe(202);
+    expect(response.body.paymentStatus).toBe('PENDING');
+    expect(mockGatewayPayments.get(paymentId)?.captureCalls).toBe(0);
+    expect(
+      (await prisma.payment.findUniqueOrThrow({
+        where: { razorpayOrderId: order.razorpayOrderId },
+      })).status,
+    ).toBe('AUTHORIZED');
+    await prisma.inventory.update({
+      where: { id: inventoryId },
+      data: { reservedStock: 0 },
+    });
+  });
+
+  it('releases a Razorpay reservation only after provider-confirmed capture failure', async () => {
+    const order = await createRazorpayOrderForTest({
+      token: token1,
+      userId: user1Id,
+      productId,
+      variantId,
+      addressId: addrChennaiId,
+      key: 'release-after-definitive-failure',
+    });
+    const paymentId = `pay_definitive_failure_${Date.now()}`;
+    setMockGatewayPayment(
+      paymentId,
+      order.razorpayOrderId,
+      order.amountPaise,
+      'authorized',
+      'failed',
+    );
+    const response = await request(app)
+      .post('/api/checkout/razorpay/verify')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({
+        orderId: order.orderId,
+        razorpayOrderId: order.razorpayOrderId,
+        razorpayPaymentId: paymentId,
+        razorpaySignature: signHmac(
+          `${order.razorpayOrderId}|${paymentId}`,
+          env.razorpayKeySecret,
+        ),
+      });
+
+    expect(response.status).toBe(402);
+    expect(mockGatewayPayments.get(paymentId)?.captureCalls).toBe(1);
+    const payment = await prisma.payment.findUniqueOrThrow({
+      where: { razorpayOrderId: order.razorpayOrderId },
+    });
+    expect(payment.status).toBe('FAILED');
+    expect(payment.stockReleasedAt).not.toBeNull();
+    expect(
+      (await prisma.inventory.findUniqueOrThrow({ where: { id: inventoryId } })).reservedStock,
+    ).toBe(0);
+  });
+
+  it('recovers ambiguous capture network failures by fetching status without recapturing', async () => {
+    const order = await createRazorpayOrderForTest({
+      token: token1,
+      userId: user1Id,
+      productId,
+      variantId,
+      addressId: addrChennaiId,
+      key: 'capture-network',
+    });
+    const paymentId = `pay_capture_network_${Date.now()}`;
+    setMockGatewayPayment(
+      paymentId,
+      order.razorpayOrderId,
+      order.amountPaise,
+      'authorized',
+      'captured',
+    );
+    const mock = mockGatewayPayments.get(paymentId)!;
+    mock.captureFailures = 1;
+    const signature = signHmac(
+      `${order.razorpayOrderId}|${paymentId}`,
+      env.razorpayKeySecret,
+    );
+
+    const pending = await request(app)
+      .post('/api/checkout/razorpay/verify')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({
+        orderId: order.orderId,
+        razorpayOrderId: order.razorpayOrderId,
+        razorpayPaymentId: paymentId,
+        razorpaySignature: signature,
+      });
+    expect(pending.status).toBe(202);
+    expect(
+      (await prisma.payment.findUniqueOrThrow({
+        where: { razorpayOrderId: order.razorpayOrderId },
+      })).status,
+    ).toBe('CAPTURE_PENDING');
+
+    const recovered = await request(app)
+      .post('/api/checkout/razorpay/reconcile')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({ orderId: order.orderId });
+    expect(recovered.status).toBe(200);
+    expect(recovered.body.paymentStatus).toBe('PAID');
+    expect(mock.captureCalls).toBe(1);
+    const savedOrder = await prisma.order.findUniqueOrThrow({
+      where: { id: order.orderId },
+      include: { invoice: true },
+    });
+    expect(savedOrder.invoice).not.toBeNull();
+    expect(
+      await prisma.stockMovementHistory.count({
+        where: { orderId: order.orderId, changeType: 'RESERVE' },
+      }),
+    ).toBe(1);
+  });
+
+  it('records a confirmed capture when finalization fails and reconciles it later', async () => {
+    const order = await createRazorpayOrderForTest({
+      token: token1,
+      userId: user1Id,
+      productId,
+      variantId,
+      addressId: addrChennaiId,
+      key: 'finalize-recovery',
+    });
+    const paymentId = `pay_finalize_recovery_${Date.now()}`;
+    setMockGatewayPayment(
+      paymentId,
+      order.razorpayOrderId,
+      order.amountPaise,
+      'authorized',
+      'captured',
+    );
+    setRazorpayPaymentFinalizer(async () => {
+      throw new Error('Simulated finalization failure after confirmed capture.');
+    });
+    const signature = signHmac(
+      `${order.razorpayOrderId}|${paymentId}`,
+      env.razorpayKeySecret,
+    );
+
+    const first = await request(app)
+      .post('/api/checkout/razorpay/verify')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({
+        orderId: order.orderId,
+        razorpayOrderId: order.razorpayOrderId,
+        razorpayPaymentId: paymentId,
+        razorpaySignature: signature,
+      });
+    expect(first.status).toBe(202);
+    const paymentAfterFailure = await prisma.payment.findUniqueOrThrow({
+      where: { razorpayOrderId: order.razorpayOrderId },
+    });
+    expect(paymentAfterFailure.status).toBe('CAPTURED');
+    expect(paymentAfterFailure.stockReservedAt).not.toBeNull();
+    expect(
+      (await prisma.order.findUniqueOrThrow({ where: { id: order.orderId } })).paymentStatus,
+    ).toBe('PENDING');
+
+    const adminRecoveryPending = await request(app)
+      .post(`/api/admin/orders/${order.orderId}/payments/reconcile`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(adminRecoveryPending.status).toBe(200);
+    expect(adminRecoveryPending.body.outcome).toBe('CAPTURED');
+    expect(adminRecoveryPending.body.message).toContain('finalization');
+
+    setRazorpayPaymentFinalizer(undefined);
+    const recovered = await request(app)
+      .post('/api/checkout/razorpay/reconcile')
+      .set('Authorization', `Bearer ${token1}`)
+      .send({ orderId: order.orderId });
+    expect(recovered.status).toBe(200);
+    expect(recovered.body.paymentStatus).toBe('PAID');
+    expect(mockGatewayPayments.get(paymentId)?.captureCalls).toBe(1);
+    expect(
+      await prisma.invoice.count({ where: { orderId: order.orderId } }),
+    ).toBe(1);
+    expect(
+      await prisma.stockMovementHistory.count({
+        where: { orderId: order.orderId, changeType: 'RESERVE' },
+      }),
+    ).toBe(1);
+  });
+
   it('prevents overselling during concurrent purchases for remaining stock', async () => {
-    // Remaining available stock is 3 - 1 = 2 units.
-    // Both Customer 1 and Customer 2 add 2 units and attempt concurrent COD checkout!
+    await prisma.inventory.update({
+      where: { id: inventoryId },
+      data: { currentStock: 3, reservedStock: 0 },
+    });
+
+    // Both customers race to reserve two units; only one checkout can succeed.
+    await prisma.cartItem.deleteMany({ where: { cart: { userId: { in: [user1Id, user2Id] } } } });
     await Promise.all([
       request(app)
         .post('/api/cart/items')
@@ -403,7 +1393,7 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
     expect(statuses).toEqual([201, 409]);
 
     const invFinal = await prisma.inventory.findUniqueOrThrow({ where: { id: inventoryId } });
-    expect(invFinal.reservedStock).toBe(3); // Never exceeds currentStock (3)!
+    expect(invFinal.reservedStock).toBe(2);
   });
 
   it('protects admin PIN rate management with admin role authorization', async () => {
@@ -575,7 +1565,7 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
           razorpayOrderId: created.body.razorpayOrderId,
           outcome: 'FAILED',
         });
-      expect(failedByCustomer.status).toBe(200);
+      expect(failedByCustomer.status).toBe(202);
 
       const retry = await request(app)
         .post('/api/checkout/razorpay/retry')
@@ -599,6 +1589,12 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
       const signWebhook = (body: string) =>
         crypto.createHmac('sha256', env.razorpayLiveWebhookSecret).update(body).digest('hex');
       const lateFailureEventId = `evt-live-late-${Date.now()}`;
+      setMockGatewayPayment(
+        'pay_live_late_failure',
+        created.body.razorpayOrderId,
+        204900,
+        'failed',
+      );
       const lateFailureResponse = await request(app)
         .post('/api/checkout/razorpay/webhook')
         .set('Content-Type', 'application/json')
@@ -613,7 +1609,6 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
         .set('x-razorpay-event-id', lateFailureEventId)
         .send(lateFailure);
       expect(duplicateLateFailure.status).toBe(200);
-      expect(duplicateLateFailure.body.duplicate).toBe(true);
       expect(
         (await prisma.order.findUniqueOrThrow({ where: { id: created.body.orderId } })).paymentStatus,
       ).toBe('PENDING');
@@ -621,6 +1616,12 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
       const retryPayment = await prisma.payment.findUniqueOrThrow({
         where: { razorpayOrderId: retry.body.razorpayOrderId },
       });
+      setMockGatewayPayment(
+        'pay_live_verified',
+        retry.body.razorpayOrderId,
+        retry.body.amountPaise,
+        'captured',
+      );
       const verifySignature = crypto
         .createHmac('sha256', env.razorpayKeySecret)
         .update(`${retry.body.razorpayOrderId}|pay_live_verified`)
@@ -699,6 +1700,12 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
           order: { entity: { id: webhookOrder.body.razorpayOrderId } },
         },
       });
+      setMockGatewayPayment(
+        'pay_live_webhook',
+        webhookOrder.body.razorpayOrderId,
+        webhookOrder.body.amountPaise,
+        'captured',
+      );
       const webhookEventId = `evt-live-webhook-${Date.now()}`;
       const postWebhookPaidEvent = () =>
         request(app)
@@ -789,16 +1796,19 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
     expect(rzpOrder2).not.toBe(rzpOrder1);
 
     // 4. Failed test payment -> marks FAILED, stock still untouched
+    const failedPaymentId = `pay_rzp_failed_${Date.now()}`;
+    setMockGatewayPayment(failedPaymentId, rzpOrder2, 204900, 'failed');
     const failRes = await request(app)
       .post('/api/checkout/razorpay/failure')
       .set('Authorization', `Bearer ${token1}`)
       .send({
         orderId,
         razorpayOrderId: rzpOrder2,
+        razorpayPaymentId: failedPaymentId,
         outcome: 'FAILED',
         reason: 'Card authentication failed',
       });
-    expect(failRes.status).toBe(200);
+    expect(failRes.status).toBe(402);
     expect(failRes.body.paymentStatus).toBe('FAILED');
     invCheck = await prisma.inventory.findUniqueOrThrow({ where: { id: inventoryId } });
     expect(invCheck.reservedStock).toBe(0);
@@ -834,6 +1844,7 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
     const rzpOrder4 = retry3.body.razorpayOrderId;
     const rzpPay4 = `pay_rzp_final_${Date.now()}`;
     const validSig = signHmac(`${rzpOrder4}|${rzpPay4}`, env.razorpayKeySecret);
+    setMockGatewayPayment(rzpPay4, rzpOrder4, 204900, 'captured');
 
     const okVerify = await request(app)
       .post('/api/checkout/razorpay/verify')
@@ -925,6 +1936,7 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
         },
       },
     });
+    setMockGatewayPayment('pay_late_fail', rzpOrder1, 204900, 'failed');
     const lateFailSig = signHmac(lateFailPayload, env.razorpayWebhookSecret);
     const whLateFail = await request(app)
       .post('/api/checkout/razorpay/webhook')

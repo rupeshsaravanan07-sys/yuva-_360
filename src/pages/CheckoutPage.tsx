@@ -332,6 +332,10 @@ export const CheckoutPage: React.FC = () => {
           clearCart();
           navigate(`/order-confirmation/${verifiedOrder.id}`);
         },
+        onPending: (msg) => {
+          setPaymentNotice(msg);
+          setSubmitting(false);
+        },
         onFailed: (msg) => {
           setSubmitError(msg);
           setSubmitting(false);
@@ -343,6 +347,38 @@ export const CheckoutPage: React.FC = () => {
       });
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Checkout failed.');
+      setSubmitting(false);
+    }
+  };
+
+  const reconcilePendingPayment = async () => {
+    if (!pendingRazorpayOrder || submitting) return;
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const response = await fetch('/api/checkout/razorpay/reconcile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ orderId: pendingRazorpayOrder.orderId }),
+      });
+      const data = await response.json();
+      if (data.paymentStatus === 'PAID' && data.order?.id) {
+        setPendingRazorpayOrder(null);
+        clearCart();
+        navigate(`/order-confirmation/${data.order.id}`);
+        return;
+      }
+      if (data.paymentStatus === 'FAILED') {
+        setSubmitError(data.error || 'Razorpay confirmed that this payment failed.');
+        return;
+      }
+      setPaymentNotice(
+        data.message || 'Razorpay has not resolved this payment yet. Check again in a moment.',
+      );
+    } catch {
+      setSubmitError('Unable to check payment status with Razorpay. Please try again later.');
+    } finally {
       setSubmitting(false);
     }
   };
@@ -589,6 +625,16 @@ export const CheckoutPage: React.FC = () => {
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
                   <span>{paymentNotice}</span>
                 </div>
+              )}
+              {paymentNotice && pendingRazorpayOrder && (
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={reconcilePendingPayment}
+                  className="mt-3 w-full rounded-full border border-amber-400/40 px-4 py-2.5 text-xs font-semibold text-amber-100 hover:bg-amber-400/10 disabled:opacity-50"
+                >
+                  {submitting ? 'Checking with Razorpay...' : 'Check payment status'}
+                </button>
               )}
 
               {submitError && (

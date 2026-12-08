@@ -6,6 +6,10 @@ import { createApp } from '../src/app';
 import { env } from '../src/config/env';
 import { prisma } from '../src/lib/prisma';
 import { setRazorpayRefundExecutor } from '../src/routes/adminReturns';
+import {
+  setRazorpayPaymentGateway,
+  type RazorpayPaymentSnapshot,
+} from '../src/routes/checkout';
 import { seedBaseData } from '../../prisma/seed';
 
 const app = createApp();
@@ -111,6 +115,7 @@ describe('Phase 7 — Return Policy, Customer Returns, Razorpay/COD Refunds, Exc
 
   afterEach(() => {
     setRazorpayRefundExecutor(undefined);
+    setRazorpayPaymentGateway(undefined);
     env.razorpayKeyId = origRzpKey;
     env.razorpayKeySecret = origRzpSecret;
   });
@@ -345,6 +350,25 @@ describe('Phase 7 — Return Policy, Customer Returns, Razorpay/COD Refunds, Exc
 
     const rzpOrdId = `order_p7_${Date.now()}`;
     const rzpPayId = `pay_p7_${Date.now()}`;
+    const capturedPayment: RazorpayPaymentSnapshot = {
+      id: rzpPayId,
+      order_id: rzpOrdId,
+      amount: 204900,
+      currency: 'INR',
+      status: 'captured',
+    };
+    setRazorpayPaymentGateway({
+      fetch: async (paymentId) => {
+        if (paymentId !== capturedPayment.id) {
+          throw new Error('Unexpected mocked Razorpay payment ID.');
+        }
+        return capturedPayment;
+      },
+      fetchOrderPayments: async () => [capturedPayment],
+      capture: async () => {
+        throw new Error('Capture is not expected for an already captured test payment.');
+      },
+    });
     const ord = await prisma.order.create({
       data: {
         orderNumber: `ORD-P7RZP-${Date.now()}`,

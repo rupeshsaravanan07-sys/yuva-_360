@@ -6,6 +6,7 @@ import { validateBody } from '../middleware/validate';
 import { releaseInventoryAtomic } from '../services/checkoutService';
 import { generateInvoicePdfBuffer } from '../services/invoiceService';
 import { notifyOrderStatusChange } from '../services/whatsappService';
+import { resolveRazorpayCancellation } from './checkout';
 
 const router = Router();
 router.use(requireCustomerAuth);
@@ -144,7 +145,40 @@ router.post('/orders/:id/cancel', validateBody(cancelOrderSchema), async (req, r
       return;
     }
 
+    if (order.paymentMethod === 'RAZORPAY') {
+      const resolution = await resolveRazorpayCancellation(order.id);
+      if (resolution.status === 'paid') {
+        res.status(409).json({
+          error: 'Payment has been captured. Contact support to request a cancellation or refund.',
+          code: 'PAYMENT_ALREADY_CAPTURED',
+        });
+        return;
+      }
+      if (resolution.status === 'pending') {
+        res.status(409).json({
+          error: resolution.message || 'Payment is still being reconciled. Try cancellation again later.',
+          code: 'PAYMENT_RECONCILIATION_PENDING',
+        });
+        return;
+      }
+    }
+
     const updated = await prisma.$transaction(async (tx) => {
+      const changed = await tx.order.updateMany({
+        where: {
+          id: order.id,
+          status: order.status,
+          ...(order.paymentMethod === 'RAZORPAY'
+            ? { paymentStatus: { not: 'PAID' } }
+            : { paymentStatus: order.paymentStatus }),
+        },
+        data: {
+          status: 'CANCELLED',
+          cancellationReason: reason,
+        },
+      });
+      if (changed.count !== 1) return null;
+
       if (order.paymentStatus === 'PAID' || order.paymentStatus === 'COD_PENDING_COLLECTION') {
         await releaseInventoryAtomic(
           tx,
@@ -153,15 +187,19 @@ router.post('/orders/:id/cancel', validateBody(cancelOrderSchema), async (req, r
         );
       }
 
-      return tx.order.update({
+      return tx.order.findUniqueOrThrow({
         where: { id: order.id },
-        data: {
-          status: 'CANCELLED',
-          cancellationReason: reason,
-        },
         include: { items: true, payments: true, invoice: true },
       });
     });
+
+    if (!updated) {
+      res.status(409).json({
+        error: 'The order payment or status changed while cancellation was being processed.',
+        code: 'ORDER_STATE_CHANGED',
+      });
+      return;
+    }
 
     res.json({ order: updated });
     notifyOrderStatusChange(updated.id, 'CANCELLED').catch((err) => {
