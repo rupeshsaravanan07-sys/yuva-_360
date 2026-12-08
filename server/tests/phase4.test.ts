@@ -19,6 +19,8 @@ describe('Phase 4 — Admin Dashboard, Product CRUD, Order Transitions & Reports
   let categoryId = '';
   let productId = '';
   let unusedProductId = '';
+  let replacementProductId = '';
+  let exchangeReturnRequestId = '';
   let orderId = '';
 
   beforeAll(async () => {
@@ -62,9 +64,15 @@ describe('Phase 4 — Admin Dashboard, Product CRUD, Order Transitions & Reports
   });
 
   afterAll(async () => {
+    if (exchangeReturnRequestId) {
+      await prisma.returnRequest.delete({ where: { id: exchangeReturnRequestId } }).catch(() => {});
+    }
     if (orderId) await prisma.order.delete({ where: { id: orderId } }).catch(() => {});
     if (productId) await prisma.product.delete({ where: { id: productId } }).catch(() => {});
     if (unusedProductId) await prisma.product.delete({ where: { id: unusedProductId } }).catch(() => {});
+    if (replacementProductId) {
+      await prisma.product.delete({ where: { id: replacementProductId } }).catch(() => {});
+    }
     if (categoryId) await prisma.productCategory.delete({ where: { id: categoryId } }).catch(() => {});
     if (custId) await prisma.user.delete({ where: { id: custId } }).catch(() => {});
     if (adminId) await prisma.adminUser.delete({ where: { id: adminId } }).catch(() => {});
@@ -217,5 +225,49 @@ describe('Phase 4 — Admin Dashboard, Product CRUD, Order Transitions & Reports
     expect(dash.body.overview.deliveredOrders).toBeGreaterThanOrEqual(1);
     expect(rep.status).toBe(200);
     expect(rep.body.bestSellingProducts.some((b: { productId: string }) => b.productId === productId)).toBe(true);
+  });
+
+  it('archives a product referenced as an exchange replacement', async () => {
+    const orderItem = await prisma.orderItem.findFirstOrThrow({ where: { orderId } });
+    const replacement = await prisma.product.create({
+      data: {
+        categoryId,
+        slug: `exchange-replacement-${Date.now()}`,
+        name: 'Exchange Replacement Product',
+        brand: 'APEX PRO',
+        shortDescription: 'Replacement item',
+        description: 'Created to verify exchange replacement products are archived.',
+        price: 1000,
+        originalPrice: 1000,
+      },
+    });
+    replacementProductId = replacement.id;
+
+    const returnRequest = await prisma.returnRequest.create({
+      data: {
+        orderId,
+        orderItemId: orderItem.id,
+        userId: custId,
+        requestType: 'EXCHANGE',
+        reason: 'Wrong size',
+      },
+    });
+    exchangeReturnRequestId = returnRequest.id;
+    await prisma.exchange.create({
+      data: {
+        returnRequestId: returnRequest.id,
+        replacementProductId,
+      },
+    });
+
+    const response = await request(app)
+      .delete(`/api/admin/products/${replacementProductId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body.archived).toBe(true);
+    expect(
+      (await prisma.product.findUniqueOrThrow({ where: { id: replacementProductId } })).isArchived,
+    ).toBe(true);
   });
 });

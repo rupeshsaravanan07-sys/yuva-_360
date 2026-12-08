@@ -394,14 +394,14 @@ router.delete('/products/:id', async (req, res) => {
   const id = String(req.params.id);
   const existing = await prisma.product.findUnique({
     where: { id },
-    include: { _count: { select: { orderItems: true } } },
+    include: { _count: { select: { orderItems: true, replacementExchanges: true } } },
   });
   if (!existing) {
     res.status(404).json({ error: 'Product not found.' });
     return;
   }
 
-  if (existing._count.orderItems > 0) {
+  if (existing._count.orderItems > 0 || existing._count.replacementExchanges > 0) {
     const archived = await prisma.product.update({
       where: { id },
       data: { isArchived: true, isActive: false },

@@ -102,6 +102,8 @@ export const AdminProductsTab: React.FC<AdminProductsTabProps> = ({
   const [isSpecialOffer, setIsSpecialOffer] = useState(false);
   const [isActive, setIsActive] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
   const [saving, setSaving] = useState(false);
 
   // New Category form state
@@ -254,11 +256,29 @@ export const AdminProductsTab: React.FC<AdminProductsTabProps> = ({
   };
 
   const handleDeleteOrArchive = async (p: AdminProduct) => {
-    await fetch(`/api/admin/products/${p.id}`, {
-      method: 'DELETE',
-      credentials: 'include',
-    });
-    await onRefresh();
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await fetch(`/api/admin/products/${p.id}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || `Unable to remove "${p.name}".`);
+        return;
+      }
+      if (data.archived) {
+        setNotice(
+          `"${p.name}" has existing order or exchange history, so it was archived and hidden from your storefront (use "Show Archived" to view).`,
+        );
+      } else {
+        setNotice(`"${p.name}" was permanently deleted.`);
+      }
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Unable to remove "${p.name}".`);
+    }
   };
 
   const handleCreateCategory = async (e: React.FormEvent) => {
@@ -282,16 +302,30 @@ export const AdminProductsTab: React.FC<AdminProductsTabProps> = ({
     }
   };
 
+  const archivedCount = products.filter((p) => p.isArchived).length;
+  const visibleProducts = showArchived ? products : products.filter((p) => !p.isArchived);
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold text-white">Products & Categories ({products.length})</h2>
+          <h2 className="text-xl font-bold text-white">
+            Products & Categories ({visibleProducts.length})
+          </h2>
           <p className="text-xs text-zinc-400">
             Upload product photos, set prices/discounts, sizes/variants, and stock alerts.
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          {archivedCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowArchived((v) => !v)}
+              className="rounded-xl border border-white/15 px-3.5 py-2 text-xs font-semibold text-zinc-300 hover:border-[#C8FF00] hover:text-[#C8FF00]"
+            >
+              {showArchived ? 'Hide Archived' : `Show Archived (${archivedCount})`}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setCatFormOpen((o) => !o)}
@@ -308,6 +342,17 @@ export const AdminProductsTab: React.FC<AdminProductsTabProps> = ({
           </button>
         </div>
       </div>
+
+      {notice && (
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-300">
+          {notice}
+        </div>
+      )}
+      {error && !formOpen && (
+        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-xs text-red-300">
+          {error}
+        </div>
+      )}
 
       {catFormOpen && (
         <form
@@ -666,14 +711,16 @@ export const AdminProductsTab: React.FC<AdminProductsTabProps> = ({
             </tr>
           </thead>
           <tbody className="divide-y divide-white/10">
-            {products.length === 0 ? (
+            {visibleProducts.length === 0 ? (
               <tr>
                 <td colSpan={6} className="px-4 py-10 text-center text-zinc-400">
-                  No products yet. Click "Add Product" above to add photos, prices, and descriptions.
+                  {products.length === 0
+                    ? 'No products yet. Click "Add Product" above to add photos, prices, and descriptions.'
+                    : 'No active products shown. Click "Show Archived" above to view archived products, or "Add Product" to publish a new item.'}
                 </td>
               </tr>
             ) : (
-              products.map((p) => {
+              visibleProducts.map((p) => {
                 const avail = p.variants.reduce(
                   (s, v) =>
                     s + Math.max(0, (v.inventory?.currentStock ?? 0) - (v.inventory?.reservedStock ?? 0)),
@@ -730,14 +777,16 @@ export const AdminProductsTab: React.FC<AdminProductsTabProps> = ({
                         >
                           <Power className="h-3.5 w-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteOrArchive(p)}
-                          title="Delete / Archive"
-                          className="rounded-lg border border-white/15 p-1.5 text-zinc-400 hover:text-red-400"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        {!p.isArchived && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteOrArchive(p)}
+                            title="Delete / Archive"
+                            className="rounded-lg border border-white/15 p-1.5 text-zinc-400 hover:text-red-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
