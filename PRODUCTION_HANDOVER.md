@@ -66,7 +66,7 @@ All 23 relational models:
 
 ## 5. Environment Variables (`.env.example`)
 
-- **Core:** `DATABASE_URL`, `PORT`, `NODE_ENV`, `FRONTEND_URL`, `JWT_SECRET`, `JWT_EXPIRES_IN`
+- **Core:** `DATABASE_URL`, `DIRECT_URL`, `PORT`, `NODE_ENV`, `FRONTEND_URL`, `JWT_SECRET`, `JWT_EXPIRES_IN`
 - **Razorpay:** `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`
 - **Meta WhatsApp Cloud API:** `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_BUSINESS_ACCOUNT_ID`, `WHATSAPP_WEBHOOK_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `OWNER_WHATSAPP_NUMBER`
 - **Business & Invoice:** `BUSINESS_NAME`, `BUSINESS_ADDRESS`, `BUSINESS_CONTACT`, `BUSINESS_GSTIN`
@@ -92,8 +92,8 @@ All 23 relational models:
    *(Or deploy via the included `Dockerfile` on any container platform.)*
 
 ### B. PostgreSQL Switch (When Moving Off Local SQLite)
-1. Update `datasource db { provider = "postgresql" url = env("DATABASE_URL") }` in `prisma/schema.prisma`.
-2. Regenerate Prisma migrations (`npx prisma migrate deploy`) against your managed PostgreSQL instance.
+1. Configure `DATABASE_URL` for the application connection and `DIRECT_URL` for direct PostgreSQL connections used by Prisma migrations.
+2. Ensure both URLs point to the same managed PostgreSQL database, then deploy migrations with `npx prisma migrate deploy`.
 
 ### C. Razorpay & WhatsApp Setup
 - **Razorpay Dashboard:** Set webhook URL to `https://<your-domain>/api/checkout/razorpay/webhook` (`payment.captured`, `payment.failed`) and paste live `RAZORPAY_*` keys in `.env`.
