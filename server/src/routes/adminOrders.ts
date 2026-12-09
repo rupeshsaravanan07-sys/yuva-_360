@@ -6,7 +6,10 @@ import { prisma } from '../lib/prisma';
 import { requireAdminAuth } from '../middleware/auth';
 import { validateBody } from '../middleware/validate';
 import { CheckoutError, releaseInventoryAtomic } from '../services/checkoutService';
-import { generateInvoicePdfBuffer } from '../services/invoiceService';
+import {
+  generateInvoicePdfBuffer,
+  InvoiceNotAvailableError,
+} from '../services/invoiceService';
 import { getReminderSchedulerStatus, runDeliveryReminders } from '../services/reminderService';
 import { notifyOrderStatusChange, retryWhatsappLog } from '../services/whatsappService';
 import {
@@ -424,6 +427,10 @@ router.get('/orders/:id/invoice/pdf', async (req, res) => {
     );
     res.send(pdf.buffer);
   } catch (err) {
+    if (err instanceof InvoiceNotAvailableError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
     console.error('Admin invoice PDF error:', err);
     res.status(500).json({ error: 'Unable to generate invoice PDF.' });
   }

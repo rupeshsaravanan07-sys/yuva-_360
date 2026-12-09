@@ -1,9 +1,65 @@
 import fs from 'fs';
 import path from 'path';
+import { Prisma } from '@prisma/client';
 import PDFDocument from 'pdfkit';
 import { env } from '../config/env';
 import { prisma } from '../lib/prisma';
 import { generateInvoiceNumber } from './checkoutService';
+
+export class InvoiceNotAvailableError extends Error {
+  readonly statusCode = 409;
+  readonly code = 'INVOICE_NOT_AVAILABLE';
+
+  constructor() {
+    super(
+      'An invoice is available only for a Razorpay order with confirmed capture or an eligible COD order.',
+    );
+    this.name = 'InvoiceNotAvailableError';
+  }
+}
+
+type InvoiceEligibilityOrder = {
+  paymentMethod: string;
+  paymentStatus: string;
+  status: string;
+  totalAmount: number;
+  payments: Array<{
+    method: string;
+    status: string;
+    amount: number;
+    currency: string;
+    razorpayPaymentId: string | null;
+    refunds: Array<{ status: string; amount: number }>;
+  }>;
+};
+
+function assertInvoiceEligible(order: InvoiceEligibilityOrder): void {
+  if (order.paymentMethod === 'COD') {
+    if (
+      order.status !== 'CANCELLED' &&
+      ['COD_PENDING_COLLECTION', 'PAID'].includes(order.paymentStatus)
+    ) {
+      return;
+    }
+    throw new InvoiceNotAvailableError();
+  }
+
+  if (order.paymentMethod !== 'RAZORPAY' || order.paymentStatus !== 'PAID') {
+    throw new InvoiceNotAvailableError();
+  }
+
+  const confirmedCapture = order.payments.some(
+    (payment) =>
+      payment.method === 'RAZORPAY' &&
+      payment.amount === order.totalAmount &&
+      payment.currency === 'INR' &&
+      Boolean(payment.razorpayPaymentId) &&
+      (payment.status === 'CAPTURED' ||
+        (payment.status === 'REFUNDED' &&
+          payment.refunds.some((refund) => refund.status === 'COMPLETED'))),
+  );
+  if (!confirmedCapture) throw new InvoiceNotAvailableError();
+}
 
 function formatInrText(amount: number): string {
   return `Rs. ${amount.toLocaleString('en-IN')}`;
@@ -20,20 +76,46 @@ export async function generateInvoicePdfBuffer(orderId: string): Promise<{
       user: { select: { fullName: true, email: true, phone: true } },
       items: true,
       invoice: true,
+      payments: {
+        select: {
+          method: true,
+          status: true,
+          amount: true,
+          currency: true,
+          razorpayPaymentId: true,
+          refunds: {
+            where: { status: 'COMPLETED' },
+            select: { status: true, amount: true },
+          },
+        },
+      },
     },
   });
 
   if (!order) return null;
+  assertInvoiceEligible(order);
 
-  let invoice = order.invoice;
-  if (!invoice) {
-    invoice = await prisma.invoice.create({
-      data: {
+  let invoice;
+  try {
+    invoice = await prisma.invoice.upsert({
+      where: { orderId: order.id },
+      update: {},
+      create: {
         invoiceNumber: generateInvoiceNumber(),
         orderId: order.id,
         ...(env.businessGstin ? { gstin: env.businessGstin } : {}),
       },
     });
+  } catch (error) {
+    if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') {
+      throw error;
+    }
+
+    const existingInvoice = await prisma.invoice.findUnique({
+      where: { orderId: order.id },
+    });
+    if (!existingInvoice) throw error;
+    invoice = existingInvoice;
   }
 
   const invoicesDir = path.resolve(process.cwd(), 'storage', 'invoices');
