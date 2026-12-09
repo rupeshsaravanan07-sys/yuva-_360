@@ -16,6 +16,7 @@ import {
   finalizeRazorpayPayment,
   generateInvoiceNumber,
   generateOrderNumber,
+  recordOrderStatusHistory,
   reserveInventoryAtomic,
   reserveRazorpayPaymentInventoryAtomic,
   releaseRazorpayPaymentInventoryAtomic,
@@ -23,7 +24,7 @@ import {
   verifyRazorpaySignature,
   verifyRazorpayWebhookSignature,
 } from '../services/checkoutService';
-import { notifyOrderConfirmation, notifyPaymentFailure } from '../services/whatsappService';
+import { notifyOrderConfirmation, notifyPaymentFailure } from '../services/notificationService';
 
 const router = Router();
 
@@ -184,7 +185,7 @@ type TrackedRazorpayPayment = {
 
 type PaymentReconciliationResult =
   | { status: 'paid'; order: { id: string }; alreadyProcessed: boolean }
-  | { status: 'failed'; message: string }
+  | { status: 'failed'; message: string; duplicate?: boolean }
   | { status: 'pending'; message: string; providerStatus: string; reasonCode?: string };
 
 function validateProviderPayment(
@@ -422,6 +423,7 @@ async function reconcileRazorpayPayment(params: {
     );
     return {
       status: 'failed',
+      duplicate: failed.duplicate,
       message: failed.duplicate
         ? 'This failed payment event was already processed.'
         : 'Razorpay confirmed that the payment failed.',
@@ -568,6 +570,7 @@ async function reconcileRazorpayPayment(params: {
     );
     return {
       status: 'failed',
+      duplicate: failed.duplicate,
       message: failed.duplicate
         ? 'This failed payment was already processed.'
         : 'Razorpay confirmed that the payment failed.',
@@ -948,6 +951,14 @@ router.post('/cod', requireCustomerAuth, validateBody(placeOrderSchema), async (
         `COD order ${created.orderNumber}`,
       );
 
+      await recordOrderStatusHistory(tx, {
+        orderId: created.id,
+        previousStatus: null,
+        newStatus: 'ORDER_PLACED',
+        changedByRole: 'CUSTOMER',
+        note: 'Order placed via Cash on Delivery',
+      });
+
       // Clear customer cart
       const cart = await tx.cart.findUnique({ where: { userId } });
       if (cart) {
@@ -958,7 +969,7 @@ router.post('/cod', requireCustomerAuth, validateBody(placeOrderSchema), async (
     });
 
     await notifyOrderConfirmation(order.id).catch((err) => {
-      console.error('WhatsApp COD confirmation dispatch failed:', err);
+      console.error('Email COD confirmation dispatch failed:', err);
     });
 
     res.status(201).json({ order });
@@ -1126,6 +1137,14 @@ router.post(
               amount: quote.breakdown.totalAmount,
               currency: 'INR',
               razorpayOrderId: rzpOrder.id,
+            },
+          },
+          statusHistory: {
+            create: {
+              previousStatus: null,
+              newStatus: 'ORDER_PLACED',
+              changedByRole: 'CUSTOMER',
+              note: 'Order created awaiting Razorpay payment',
             },
           },
         },
@@ -1583,6 +1602,9 @@ router.post(
             paymentStatus: 'PAID',
           });
         } else if (result.status === 'failed') {
+          notifyPaymentFailure(order.id, result.message).catch((err) => {
+            console.error('Email payment failure dispatch failed:', err);
+          });
           res.status(402).json({ error: result.message, paymentStatus: 'FAILED' });
         } else {
           res.status(202).json({ message: result.message, paymentStatus: 'PENDING' });
@@ -1732,9 +1754,9 @@ router.post('/razorpay/webhook', async (req, res) => {
         console.info(
           `[Razorpay] Webhook ${payload.event} processed: order=${payment.order.orderNumber} result=${result.status}`,
         );
-        if (result.status === 'failed') {
+        if (result.status === 'failed' && !result.duplicate) {
           await notifyPaymentFailure(payment.orderId, result.message).catch((err) => {
-            console.error('WhatsApp webhook payment failure dispatch failed:', err);
+            console.error('Email webhook payment failure dispatch failed:', err);
           });
         }
       }

@@ -18,7 +18,7 @@ export const Footer: React.FC = () => {
             <div>
               <h3 className="text-sm font-semibold text-white">Tamil Nadu Direct Delivery</h3>
               <p className="mt-1 text-xs leading-relaxed text-zinc-400">
-                Direct dispatch across Chennai, Coimbatore, Madurai, Trichy, Salem & TN PIN codes with SMS/WhatsApp reminders.
+                Direct dispatch across Chennai, Coimbatore, Madurai, Trichy, Salem & TN PIN codes with automated email delivery updates.
               </p>
             </div>
           </div>

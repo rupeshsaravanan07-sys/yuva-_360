@@ -11,6 +11,7 @@ import { ShopPage } from './pages/ShopPage';
 import { ProductDetailPage } from './pages/ProductDetailPage';
 import { CartPage } from './pages/CartPage';
 import { AuthPage } from './pages/AuthPage';
+import { GoogleCallbackPage } from './pages/GoogleCallbackPage';
 import { AccountPage } from './pages/AccountPage';
 import { CheckoutPage } from './pages/CheckoutPage';
 import { OrderConfirmationPage } from './pages/OrderConfirmationPage';
@@ -54,6 +55,8 @@ function StorefrontShell() {
           <Route path="/register" element={<AuthPage initialMode="register" />} />
           <Route path="/forgot-password" element={<AuthPage initialMode="forgot" />} />
           <Route path="/reset-password" element={<AuthPage initialMode="reset" />} />
+          <Route path="/verify-email" element={<AuthPage initialMode="verify-email" />} />
+          <Route path="/auth/google/callback" element={<GoogleCallbackPage />} />
           <Route path="/account" element={<AccountPage />} />
           <Route path="/checkout" element={<CheckoutPage />} />
           <Route path="/order-confirmation/:id" element={<OrderConfirmationPage />} />

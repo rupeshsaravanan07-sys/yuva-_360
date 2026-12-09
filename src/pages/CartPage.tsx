@@ -16,7 +16,15 @@ import { PinLookupResult } from '../data/pincodes';
 import { formatINR } from '../utils/format';
 
 export const CartPage: React.FC = () => {
-  const { lines, subtotal, totalCount, updateQuantity, removeItem, clearCart } = useCart();
+  const {
+    lines,
+    unavailableItems,
+    subtotal,
+    totalCount,
+    updateQuantity,
+    removeItem,
+    clearCart,
+  } = useCart();
   const { user } = useAuth();
   const navigate = useNavigate();
   const [pinResult, setPinResult] = useState<PinLookupResult | null>(null);
@@ -37,7 +45,7 @@ export const CartPage: React.FC = () => {
               Your Shopping Cart ({totalCount})
             </h1>
           </div>
-          {lines.length > 0 && (
+          {(lines.length > 0 || unavailableItems.length > 0) && (
             <button
               type="button"
               onClick={clearCart}
@@ -48,7 +56,7 @@ export const CartPage: React.FC = () => {
           )}
         </div>
 
-        {lines.length === 0 ? (
+        {lines.length === 0 && unavailableItems.length === 0 ? (
           <div className="arena-card mt-10 flex flex-col items-center justify-center rounded-3xl p-16 text-center">
             <div className="mb-5 flex h-20 w-20 items-center justify-center rounded-full border border-white/10 bg-white/5">
               <ShoppingBag className="h-9 w-9 text-zinc-500" />
@@ -70,6 +78,29 @@ export const CartPage: React.FC = () => {
           <div className="mt-10 grid grid-cols-1 gap-8 lg:grid-cols-12">
             {/* Cart Lines */}
             <div className="space-y-4 lg:col-span-7">
+              {unavailableItems.map((item) => (
+                <div
+                  key={item.id}
+                  className="arena-card flex items-center justify-between gap-4 rounded-3xl border border-amber-500/30 p-5"
+                >
+                  <div>
+                    <p className="font-semibold text-white">{item.name}</p>
+                    <p className="mt-1 text-xs text-amber-200">
+                      No longer available · quantity {item.quantity}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => removeItem(item.productId, item.variantId)}
+                    aria-label={`Remove unavailable ${item.name}`}
+                    className="inline-flex h-9 shrink-0 items-center gap-2 rounded-full border border-white/10 px-3 text-xs text-zinc-300 transition hover:border-red-400/40 hover:text-red-400"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    Remove
+                  </button>
+                </div>
+              ))}
+
               {lines.map(({ product, variant, quantity, unitPrice, lineTotal }) => (
                 <div
                   key={`${product.id}-${variant.id}`}

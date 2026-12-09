@@ -8,6 +8,9 @@ export interface AuthCustomer {
   email: string | null;
   fullName: string;
   phone: string | null;
+  emailVerified: boolean;
+  hasPassword: boolean;
+  googleLinked: boolean;
   role: 'CUSTOMER';
 }
 
@@ -15,7 +18,7 @@ export interface AuthAdmin {
   id: string;
   email: string;
   fullName: string;
-  role: 'SUPER_ADMIN' | 'ADMIN';
+  role: 'SUPER_ADMIN' | 'ADMIN' | 'DELIVERY_STAFF';
 }
 
 declare global {
@@ -90,6 +93,9 @@ export async function requireCustomerAuth(
         email: true,
         fullName: true,
         phone: true,
+        googleId: true,
+        passwordHash: true,
+        emailVerifiedAt: true,
         isActive: true,
         tokenVersion: true,
       },
@@ -105,6 +111,9 @@ export async function requireCustomerAuth(
       email: user.email,
       fullName: user.fullName,
       phone: user.phone,
+      emailVerified: Boolean(user.emailVerifiedAt),
+      hasPassword: Boolean(user.passwordHash),
+      googleLinked: Boolean(user.googleId),
       role: 'CUSTOMER',
     };
     next();
@@ -129,7 +138,17 @@ export async function optionalCustomerAuth(
     if (payload.kind === 'customer') {
       const user = await prisma.user.findUnique({
         where: { id: payload.sub },
-        select: { id: true, email: true, fullName: true, phone: true, isActive: true, tokenVersion: true },
+        select: {
+          id: true,
+          email: true,
+          fullName: true,
+          phone: true,
+          googleId: true,
+          passwordHash: true,
+          emailVerifiedAt: true,
+          isActive: true,
+          tokenVersion: true,
+        },
       });
       if (user && user.isActive && user.tokenVersion === payload.tokenVersion) {
         req.customer = {
@@ -137,6 +156,9 @@ export async function optionalCustomerAuth(
           email: user.email,
           fullName: user.fullName,
           phone: user.phone,
+          emailVerified: Boolean(user.emailVerifiedAt),
+          hasPassword: Boolean(user.passwordHash),
+          googleLinked: Boolean(user.googleId),
           role: 'CUSTOMER',
         };
       }
@@ -148,7 +170,7 @@ export async function optionalCustomerAuth(
 }
 
 export function requireAdminAuth(
-  allowedRoles: Array<'SUPER_ADMIN' | 'ADMIN'> = ['SUPER_ADMIN', 'ADMIN'],
+  allowedRoles: Array<'SUPER_ADMIN' | 'ADMIN' | 'DELIVERY_STAFF'> = ['SUPER_ADMIN', 'ADMIN'],
 ) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const token = extractToken(req, ADMIN_COOKIE_NAME);

@@ -40,13 +40,13 @@ export const AdminLoginPage: React.FC = () => {
           <BrandLogo size="sm" subtitle="Admin Portal" />
         </div>
         <div className="inline-flex items-center gap-2 rounded-full border border-[#C8FF00]/30 bg-[#C8FF00]/10 px-3 py-1 text-xs font-semibold text-[#C8FF00]">
-          <Shield className="h-3.5 w-3.5" /> Authorized Admin Portal
+          <Shield className="h-3.5 w-3.5" /> Admin &amp; Delivery Staff Portal
         </div>
         <h1 className="mt-4 font-display text-3xl font-extrabold tracking-tight text-white uppercase">
-          Yuva360 Sports Club Admin
+          Yuva360 Sports Club Staff
         </h1>
         <p className="mt-1.5 text-xs text-zinc-400">
-          Sign in with your administrator credentials. Public admin registration is disabled.
+          Sign in with your administrator or delivery team credentials. Public staff registration is disabled.
         </p>
 
         {error && (
@@ -98,7 +98,7 @@ export const AdminLoginPage: React.FC = () => {
 
         <div className="mt-5 border-t border-white/10 pt-4 text-center text-xs text-zinc-400">
           <Link to="/login" className="hover:text-[#C8FF00]">
-            ← Customer Phone OTP Login
+            ← Customer Sign In
           </Link>
         </div>
       </div>

@@ -106,18 +106,33 @@ async function runPreflight() {
     });
   }
 
-  // 4. WhatsApp Cloud API Credentials
-  const waToken = process.env.WHATSAPP_ACCESS_TOKEN?.trim() || '';
-  const waPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID?.trim() || '';
-  const waVerify = process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN?.trim() || '';
-  const ownerWa = process.env.OWNER_WHATSAPP_NUMBER?.trim() || '';
+  // 4. Google OAuth & Business Gmail API Credentials
+  const googleClientId = process.env.GOOGLE_CLIENT_ID?.trim() || '';
+  const googleClientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim() || '';
   results.push({
-    area: 'Meta WhatsApp Cloud API',
-    status: waToken && waPhoneId && waVerify && ownerWa ? 'PASS' : 'PENDING',
+    area: 'Google Customer Sign-In (OAuth 2.0)',
+    status: googleClientId && googleClientSecret ? 'PASS' : 'PENDING',
     detail:
-      waToken && waPhoneId && waVerify && ownerWa
-        ? 'Configured with Phone Number ID, Webhook Token & Owner Number'
-        : 'Missing WHATSAPP_* / OWNER_WHATSAPP_NUMBER credentials in .env',
+      googleClientId && googleClientSecret
+        ? 'Configured with GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET'
+        : 'Missing GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET',
+  });
+
+  const gmailId = process.env.GMAIL_CLIENT_ID?.trim() || '';
+  const gmailSecret = process.env.GMAIL_CLIENT_SECRET?.trim() || '';
+  const gmailRefresh = process.env.GMAIL_REFRESH_TOKEN?.trim() || '';
+  const gmailSender = process.env.GMAIL_SENDER_EMAIL?.trim() || '';
+  const ownerEmail = process.env.BUSINESS_OWNER_EMAIL?.trim() || '';
+  results.push({
+    area: 'Business Gmail API Notifications',
+    status:
+      gmailId && gmailSecret && gmailRefresh && gmailSender && ownerEmail
+        ? 'PASS'
+        : 'PENDING',
+    detail:
+      gmailId && gmailSecret && gmailRefresh && gmailSender && ownerEmail
+        ? `Configured sender ${gmailSender} & owner ${ownerEmail}`
+        : 'Missing GMAIL_* / BUSINESS_OWNER_EMAIL credentials',
   });
 
   // 5. Return Policy & Build Artifacts

@@ -3,8 +3,11 @@ import request from 'supertest';
 import { createApp } from '../src/app';
 import { env } from '../src/config/env';
 import { prisma } from '../src/lib/prisma';
-import { setSmsFetchImplementation } from '../src/services/smsService';
-import { setWhatsAppFetchImplementation } from '../src/services/whatsappService';
+import {
+  setGoogleCodeExchangeImplementation,
+  setGoogleIdTokenVerifyImplementation,
+} from '../src/services/googleAuthService';
+import { resetGmailRuntimeState } from '../src/services/gmailService';
 import { seedBaseData } from '../../prisma/seed';
 
 const app = createApp();
@@ -83,8 +86,21 @@ describe('Phase 2 — Database, Auth, Profile, Security & APIs', () => {
 
     expect(reg.status).toBe(201);
     expect(reg.body.user.email).toBe(testEmail);
+    expect(reg.body.user.emailVerified).toBe(false);
     expect(reg.body.user.passwordHash).toBeUndefined();
     expect(typeof reg.body.token).toBe('string');
+    expect(typeof reg.body.devVerifyToken).toBe('string');
+
+    const verifyEmailRes = await request(app)
+      .post('/api/auth/verify-email')
+      .send({ token: reg.body.devVerifyToken });
+    expect(verifyEmailRes.status).toBe(200);
+
+    const meAfterVerify = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${reg.body.token}`);
+    expect(meAfterVerify.status).toBe(200);
+    expect(meAfterVerify.body.user.emailVerified).toBe(true);
 
     customerId = reg.body.user.id;
     customerToken = reg.body.token;
@@ -289,113 +305,172 @@ describe('Phase 2 — Database, Auth, Profile, Security & APIs', () => {
     expect(afterLogout.status).toBe(401);
   });
 
-  it('registers and signs in customer via 10-digit phone number and 6-digit OTP', async () => {
-    const otpPhone = `99${String(Date.now()).slice(-8)}`;
+  it('handles Google Sign-In creation, cancellation, invalid tokens, duplicate prevention & secure account linking', async () => {
+    const origGoogleId = env.googleClientId;
+    const origGoogleSecret = env.googleClientSecret;
+    const origFrontendUrl = env.frontendUrl;
 
-    const badPhone = await request(app)
-      .post('/api/auth/otp/request')
-      .send({ phone: '12345' });
-    expect(badPhone.status).toBe(400);
+    const googleEmail = `google.new.${Date.now()}@example.com`;
+    const googleSub = `google_sub_${Date.now()}`;
+    let createdGoogleUserId = '';
 
-    const reqOtp = await request(app)
-      .post('/api/auth/otp/request')
-      .send({ phone: otpPhone });
-    expect(reqOtp.status).toBe(200);
-    expect(reqOtp.body.isExistingUser).toBe(false);
-    expect(reqOtp.body.devOtp).toMatch(/^\d{6}$/);
-
-    // Wrong OTP -> 401
-    const badVerify = await request(app)
-      .post('/api/auth/otp/verify')
-      .send({ phone: otpPhone, otp: '000000' });
-    expect(badVerify.status).toBe(401);
-
-    // Valid OTP creates account & signs JWT cookie
-    const okVerify = await request(app)
-      .post('/api/auth/otp/verify')
-      .send({ phone: otpPhone, otp: reqOtp.body.devOtp, fullName: 'Phone OTP Athlete' });
-    expect(okVerify.status).toBe(200);
-    expect(okVerify.body.isNewUser).toBe(true);
-    expect(okVerify.body.user.phone).toBe(otpPhone);
-    expect(okVerify.body.user.email).toBeNull();
-    expect(okVerify.body.token).toBeTruthy();
-
-    // OTP cannot be reused
-    const reuseVerify = await request(app)
-      .post('/api/auth/otp/verify')
-      .send({ phone: otpPhone, otp: reqOtp.body.devOtp });
-    expect(reuseVerify.status).toBe(401);
-
-    // Subsequent OTP request detects existing user
-    const req2 = await request(app)
-      .post('/api/auth/otp/request')
-      .send({ phone: otpPhone });
-    expect(req2.status).toBe(200);
-    expect(req2.body.isExistingUser).toBe(true);
-
-    // Cleanup temporary phone OTP test records
-    await prisma.phoneOtp.deleteMany({ where: { phone: otpPhone } });
-    await prisma.user.delete({ where: { id: okVerify.body.user.id } });
-  });
-
-  it('dispatches OTP via SMS provider (MSG91) when configured without leaking devOtp', async () => {
-    const origProvider = env.smsProvider;
-    const origKey = env.smsApiKey;
-    const origTpl = env.smsTemplateId;
-
-    const smsPhone = `98${String(Date.now()).slice(-8)}`;
-    let calledUrl = '';
-    env.smsProvider = 'msg91';
-    env.smsApiKey = 'msg91_test_authkey';
-    env.smsTemplateId = 'tpl_otp_123';
-    setSmsFetchImplementation(async (input) => {
-      calledUrl = String(input);
-      return new Response(JSON.stringify({ type: 'success' }), { status: 200 });
-    });
+    env.googleClientId = 'test-google-client-id.apps.googleusercontent.com';
+    env.googleClientSecret = 'test-google-client-secret';
+    env.frontendUrl = 'http://localhost:5173';
 
     try {
-      const res = await request(app).post('/api/auth/otp/request').send({ phone: smsPhone });
-      expect(res.status).toBe(200);
-      expect(res.body.deliveryChannel).toBe('SMS');
-      expect(res.body.devOtp).toBeUndefined();
-      expect(calledUrl).toContain(`mobile=91${smsPhone}`);
-    } finally {
-      setSmsFetchImplementation(undefined);
-      env.smsProvider = origProvider;
-      env.smsApiKey = origKey;
-      env.smsTemplateId = origTpl;
-      await prisma.phoneOtp.deleteMany({ where: { phone: smsPhone } });
-    }
-  });
+      const cfg = await request(app).get('/api/auth/google/config');
+      expect(cfg.status).toBe(200);
+      expect(cfg.body.configured).toBe(true);
+      expect(cfg.body.clientId).toBe(env.googleClientId);
+      expect(JSON.stringify(cfg.body)).not.toContain('test-google-client-secret');
 
-  it('dispatches OTP via Meta WhatsApp Cloud API when configured without leaking devOtp', async () => {
-    const origToken = env.whatsappAccessToken;
-    const origPhoneId = env.whatsappPhoneNumberId;
-    const waPhone = `97${String(Date.now()).slice(-8)}`;
-    let payloadSent: Record<string, unknown> = {};
+      // 1. OAuth start -> sets state cookie & redirects to Google; callback handles cancellation cleanly
+      const startRes = await request(app).get('/api/auth/google?redirect=/checkout');
+      expect(startRes.status).toBe(302);
+      expect(startRes.headers.location).toContain('https://accounts.google.com/o/oauth2/v2/auth');
+      expect(startRes.headers.location).toContain('scope=openid%20email%20profile');
+      const stateCookieHeader = startRes.headers['set-cookie'];
 
-    env.whatsappAccessToken = 'wa_otp_test_token';
-    env.whatsappPhoneNumberId = '1122334455';
-    setWhatsAppFetchImplementation(async (_input, init) => {
-      payloadSent = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
-      return new Response(JSON.stringify({ messages: [{ id: 'wamid.OTP.123' }] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
+      const cancelRes = await request(app)
+        .get('/api/auth/google/callback?error=access_denied')
+        .set('Cookie', stateCookieHeader);
+      expect(cancelRes.status).toBe(302);
+      expect(cancelRes.headers.location).toContain('googleError=cancelled');
+
+      // 2. Invalid ID token -> 401
+      setGoogleIdTokenVerifyImplementation(async () => {
+        throw new Error('Token used too late or invalid signature');
       });
-    });
+      const invalidRes = await request(app)
+        .post('/api/auth/google/verify-token')
+        .send({ idToken: 'invalid.google.token.payload.signature' });
+      expect(invalidRes.status).toBe(401);
 
-    try {
-      const res = await request(app).post('/api/auth/otp/request').send({ phone: waPhone });
-      expect(res.status).toBe(200);
-      expect(res.body.deliveryChannel).toBe('WHATSAPP');
-      expect(res.body.devOtp).toBeUndefined();
-      expect(payloadSent.to).toBe(`91${waPhone}`);
+      // 3. Valid Google OAuth callback creates brand-new verified customer & prevents duplicate accounts
+      const stateUrl = new URL(startRes.headers.location);
+      const stateParam = stateUrl.searchParams.get('state')!;
+      setGoogleCodeExchangeImplementation(async (code) => {
+        expect(code).toBe('auth_code_ok_123');
+        return {
+          sub: googleSub,
+          email: googleEmail,
+          emailVerified: true,
+          name: 'Google Athlete',
+        };
+      });
+      const cbOk = await request(app)
+        .get(`/api/auth/google/callback?code=auth_code_ok_123&state=${encodeURIComponent(stateParam)}`)
+        .set('Cookie', stateCookieHeader);
+      expect(cbOk.status).toBe(302);
+      expect(cbOk.headers.location).toBe('http://localhost:5173/checkout');
+
+      const createdGoogleUser = await prisma.user.findUniqueOrThrow({
+        where: { googleId: googleSub },
+      });
+      createdGoogleUserId = createdGoogleUser.id;
+      expect(createdGoogleUser.email).toBe(googleEmail);
+      expect(createdGoogleUser.emailVerifiedAt).not.toBeNull();
+
+      // Re-signing in with the same Google account reuses existing profile cleanly (no duplicate user)
+      setGoogleIdTokenVerifyImplementation(async () => ({
+        sub: googleSub,
+        email: googleEmail,
+        emailVerified: true,
+        name: 'Google Athlete Updated',
+      }));
+      const secondSignIn = await request(app)
+        .post('/api/auth/google/verify-token')
+        .send({ idToken: 'valid.google.id.token.second' });
+      expect(secondSignIn.status).toBe(200);
+      expect(secondSignIn.body.isNewUser).toBe(false);
+      expect(secondSignIn.body.user.id).toBe(createdGoogleUserId);
+      expect(await prisma.user.count({ where: { email: googleEmail } })).toBe(1);
+
+      // 4. Existing email/password customer (testEmail) using Google Sign-In MUST NOT auto-link without verifying ownership!
+      const linkSub = `google_link_sub_${Date.now()}`;
+      setGoogleIdTokenVerifyImplementation(async () => ({
+        sub: linkSub,
+        email: testEmail,
+        emailVerified: true,
+        name: 'Karthik Google',
+      }));
+      const blockedAutoLink = await request(app)
+        .post('/api/auth/google/verify-token')
+        .send({ idToken: 'valid.google.token.matching.email' });
+      expect(blockedAutoLink.status).toBe(409);
+      expect(blockedAutoLink.body.code).toBe('ACCOUNT_LINK_REQUIRED');
+      expect(blockedAutoLink.body.linkToken).toBeTruthy();
+
+      // Account must remain unlinked until ownership verified
+      const unlinkedUser = await prisma.user.findUniqueOrThrow({ where: { id: customerId } });
+      expect(unlinkedUser.googleId).toBeNull();
+
+      // Wrong password rejected
+      const wrongPassLink = await request(app)
+        .post('/api/auth/google/link-confirm')
+        .send({ linkToken: blockedAutoLink.body.linkToken, password: 'WrongPassword!' });
+      expect(wrongPassLink.status).toBe(401);
+
+      // Correct existing password securely links googleId while preserving customerId & addresses
+      const okPassLink = await request(app)
+        .post('/api/auth/google/link-confirm')
+        .send({ linkToken: blockedAutoLink.body.linkToken, password: 'NewPassword456!' });
+      expect(okPassLink.status).toBe(200);
+      expect(okPassLink.body.user.id).toBe(customerId);
+      expect(okPassLink.body.user.googleLinked).toBe(true);
+
+      const linkedUser = await prisma.user.findUniqueOrThrow({ where: { id: customerId } });
+      expect(linkedUser.googleId).toBe(linkSub);
+
+      // Also verify linking via Gmail email verification token flow on another existing account without password
+      const noPassEmail = `nopass.${Date.now()}@example.com`;
+      const noPassSub = `google_nopass_${Date.now()}`;
+      const noPassUser = await prisma.user.create({
+        data: { fullName: 'Legacy User', email: noPassEmail, passwordHash: null },
+      });
+      try {
+        setGoogleIdTokenVerifyImplementation(async () => ({
+          sub: noPassSub,
+          email: noPassEmail,
+          emailVerified: true,
+          name: 'Legacy User',
+        }));
+        const emailLinkReq = await request(app)
+          .post('/api/auth/google/verify-token')
+          .send({ idToken: 'valid.google.token.nopass' });
+        expect(emailLinkReq.status).toBe(409);
+
+        const emailDispatch = await request(app)
+          .post('/api/auth/google/link-email')
+          .send({ linkToken: emailLinkReq.body.linkToken });
+        expect(emailDispatch.status).toBe(200);
+        expect(typeof emailDispatch.body.devEmailLinkToken).toBe('string');
+
+        const emailLinkConfirm = await request(app)
+          .post('/api/auth/google/link-verify-email')
+          .send({ token: emailDispatch.body.devEmailLinkToken });
+        expect(emailLinkConfirm.status).toBe(200);
+        expect(emailLinkConfirm.body.user.id).toBe(noPassUser.id);
+        expect(emailLinkConfirm.body.user.googleLinked).toBe(true);
+      } finally {
+        await prisma.emailNotificationLog.deleteMany({ where: { customerId: noPassUser.id } }).catch(() => {});
+        await prisma.user.delete({ where: { id: noPassUser.id } }).catch(() => {});
+      }
     } finally {
-      setWhatsAppFetchImplementation(undefined);
-      env.whatsappAccessToken = origToken;
-      env.whatsappPhoneNumberId = origPhoneId;
-      await prisma.whatsappNotificationLog.deleteMany({ where: { recipientPhone: `91${waPhone}` } });
-      await prisma.phoneOtp.deleteMany({ where: { phone: waPhone } });
+      setGoogleCodeExchangeImplementation(undefined);
+      setGoogleIdTokenVerifyImplementation(undefined);
+      resetGmailRuntimeState();
+      env.googleClientId = origGoogleId;
+      env.googleClientSecret = origGoogleSecret;
+      env.frontendUrl = origFrontendUrl;
+      if (createdGoogleUserId) {
+        await prisma.emailNotificationLog.deleteMany({ where: { customerId: createdGoogleUserId } }).catch(() => {});
+        await prisma.user.delete({ where: { id: createdGoogleUserId } }).catch(() => {});
+      }
+      if (customerId) {
+        await prisma.emailNotificationLog.deleteMany({ where: { customerId } }).catch(() => {});
+      }
     }
   });
 });

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { requireAdminAuth } from '../middleware/auth';
 import { validateBody } from '../middleware/validate';
+import { checkAndNotifyInventoryAlerts } from '../services/notificationService';
 
 const router = Router();
 
@@ -89,6 +90,9 @@ router.post(
       });
 
       res.json({ inventory: updated });
+      checkAndNotifyInventoryAlerts([updated.id]).catch((err) => {
+        console.error('Inventory alert email error:', err);
+      });
     } catch (err) {
       if (err instanceof Error && err.message === 'NOT_FOUND') {
         res.status(404).json({ error: 'Inventory record not found.' });

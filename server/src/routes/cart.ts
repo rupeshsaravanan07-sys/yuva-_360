@@ -81,6 +81,7 @@ async function getHydratedCart(userId: string) {
       unitPrice,
       lineTotal: unitPrice * item.quantity,
       availableStock,
+      isAvailable: item.product.isActive && !item.product.isArchived,
     };
   });
 

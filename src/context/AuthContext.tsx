@@ -5,33 +5,33 @@ export interface CustomerUser {
   fullName: string;
   email: string | null;
   phone: string | null;
-}
-
-export interface RequestOtpResult {
-  message: string;
-  isExistingUser: boolean;
-  expiresInSeconds: number;
-  deliveryChannel: 'SMS' | 'WHATSAPP' | 'DEV_PREVIEW';
-  devOtp?: string;
+  emailVerified?: boolean;
+  hasPassword?: boolean;
+  googleLinked?: boolean;
 }
 
 interface AuthContextValue {
   user: CustomerUser | null;
   loading: boolean;
   refreshUser: () => Promise<void>;
-  requestOtp: (phone: string) => Promise<RequestOtpResult>;
-  verifyOtp: (input: {
-    phone: string;
-    otp: string;
-    fullName?: string;
-  }) => Promise<{ isNewUser: boolean }>;
   login: (email: string, password: string) => Promise<void>;
   register: (input: {
     fullName: string;
     email: string;
     phone?: string;
     password: string;
-  }) => Promise<void>;
+  }) => Promise<{ devVerifyToken?: string }>;
+  verifyEmail: (token: string) => Promise<string>;
+  resendVerification: (email?: string) => Promise<{ message: string; devVerifyToken?: string }>;
+  confirmGoogleLinkWithPassword: (input: {
+    linkToken: string;
+    password: string;
+  }) => Promise<{ redirect: string }>;
+  requestGoogleLinkEmail: (
+    linkToken: string,
+  ) => Promise<{ message: string; devEmailLinkToken?: string }>;
+  verifyGoogleLinkEmail: (token: string) => Promise<string>;
+  completeOAuthSession: () => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -79,40 +79,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const requestOtp = async (phone: string): Promise<RequestOtpResult> => {
-    const res = await fetch('/api/auth/otp/request', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({ phone }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      const msg = data.details?.[0]?.message || data.error || 'Unable to send OTP.';
-      throw new Error(msg);
-    }
-    return data as RequestOtpResult;
-  };
-
-  const verifyOtp = async (input: {
-    phone: string;
-    otp: string;
-    fullName?: string;
-  }): Promise<{ isNewUser: boolean }> => {
-    const res = await fetch('/api/auth/otp/verify', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify(input),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      const msg = data.details?.[0]?.message || data.error || 'OTP verification failed.';
-      throw new Error(msg);
-    }
-    setUser(data.user);
+  const completeOAuthSession = async () => {
+    await refreshUser();
     await mergeGuestCartIfAny();
-    return { isNewUser: Boolean(data.isNewUser) };
   };
 
   const login = async (email: string, password: string) => {
@@ -135,7 +104,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     email: string;
     phone?: string;
     password: string;
-  }) => {
+  }): Promise<{ devVerifyToken?: string }> => {
     const res = await fetch('/api/auth/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -149,6 +118,89 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     setUser(data.user);
     await mergeGuestCartIfAny();
+    return { devVerifyToken: data.devVerifyToken };
+  };
+
+  const verifyEmail = async (token: string): Promise<string> => {
+    const res = await fetch('/api/auth/verify-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ token }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Email verification failed.');
+    }
+    await refreshUser();
+    return data.message || 'Email verified successfully.';
+  };
+
+  const resendVerification = async (
+    email?: string,
+  ): Promise<{ message: string; devVerifyToken?: string }> => {
+    const res = await fetch('/api/auth/resend-verification', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(email ? { email } : {}),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Unable to resend verification email.');
+    }
+    return { message: data.message, devVerifyToken: data.devVerifyToken };
+  };
+
+  const confirmGoogleLinkWithPassword = async (input: {
+    linkToken: string;
+    password: string;
+  }): Promise<{ redirect: string }> => {
+    const res = await fetch('/api/auth/google/link-confirm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(input),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Unable to link Google account.');
+    }
+    setUser(data.user);
+    await mergeGuestCartIfAny();
+    return { redirect: data.redirect || '/account' };
+  };
+
+  const requestGoogleLinkEmail = async (
+    linkToken: string,
+  ): Promise<{ message: string; devEmailLinkToken?: string }> => {
+    const res = await fetch('/api/auth/google/link-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ linkToken }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Unable to send confirmation email.');
+    }
+    return { message: data.message, devEmailLinkToken: data.devEmailLinkToken };
+  };
+
+  const verifyGoogleLinkEmail = async (token: string): Promise<string> => {
+    const res = await fetch('/api/auth/google/link-verify-email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ token }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Unable to verify Google account link.');
+    }
+    setUser(data.user);
+    await mergeGuestCartIfAny();
+    return data.message || 'Google Sign-In linked to your account.';
   };
 
   const logout = async () => {
@@ -161,7 +213,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   return (
     <AuthContext.Provider
-      value={{ user, loading, refreshUser, requestOtp, verifyOtp, login, register, logout }}
+      value={{
+        user,
+        loading,
+        refreshUser,
+        login,
+        register,
+        verifyEmail,
+        resendVerification,
+        confirmGoogleLinkWithPassword,
+        requestGoogleLinkEmail,
+        verifyGoogleLinkEmail,
+        completeOAuthSession,
+        logout,
+      }}
     >
       {children}
     </AuthContext.Provider>

@@ -67,11 +67,28 @@ router.get('/', async (req, res) => {
       email: true,
       fullName: true,
       phone: true,
+      googleId: true,
+      emailVerifiedAt: true,
+      passwordHash: true,
       createdAt: true,
       updatedAt: true,
     },
   });
-  res.json({ profile: user });
+  res.json({
+    profile: user
+      ? {
+          id: user.id,
+          email: user.email,
+          fullName: user.fullName,
+          phone: user.phone,
+          emailVerified: Boolean(user.emailVerifiedAt),
+          hasPassword: Boolean(user.passwordHash),
+          googleLinked: Boolean(user.googleId),
+          createdAt: user.createdAt,
+          updatedAt: user.updatedAt,
+        }
+      : null,
+  });
 });
 
 // PATCH /api/profile
@@ -103,11 +120,19 @@ router.patch('/', validateBody(updateProfileSchema), async (req, res) => {
       }
     }
 
+    const emailChanged = cleanEmail !== undefined && cleanEmail !== req.customer!.email;
     const updated = await prisma.user.update({
       where: { id: req.customer!.id },
       data: {
         fullName,
         ...(cleanEmail !== undefined ? { email: cleanEmail } : {}),
+        ...(emailChanged
+          ? {
+              emailVerifiedAt: null,
+              emailVerifyTokenHash: null,
+              emailVerifyTokenExpiresAt: null,
+            }
+          : {}),
         ...(cleanPhone !== undefined ? { phone: cleanPhone } : {}),
       },
       select: {
@@ -115,6 +140,7 @@ router.patch('/', validateBody(updateProfileSchema), async (req, res) => {
         email: true,
         fullName: true,
         phone: true,
+        emailVerifiedAt: true,
         updatedAt: true,
       },
     });

@@ -1,17 +1,27 @@
 import { Router } from 'express';
+import bcrypt from 'bcryptjs';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
-import { env, isWhatsAppConfigured } from '../config/env';
+import { env, isGmailConfigured } from '../config/env';
 import { prisma } from '../lib/prisma';
 import { requireAdminAuth } from '../middleware/auth';
 import { validateBody } from '../middleware/validate';
-import { CheckoutError, releaseInventoryAtomic } from '../services/checkoutService';
+import {
+  CheckoutError,
+  recordOrderStatusHistory,
+  releaseInventoryAtomic,
+} from '../services/checkoutService';
 import {
   generateInvoicePdfBuffer,
   InvoiceNotAvailableError,
 } from '../services/invoiceService';
 import { getReminderSchedulerStatus, runDeliveryReminders } from '../services/reminderService';
-import { notifyOrderStatusChange, retryWhatsappLog } from '../services/whatsappService';
+import {
+  checkAndNotifyInventoryAlerts,
+  notifyDeliveryAssigned,
+  notifyOrderStatusChange,
+  retryEmailNotificationLog,
+} from '../services/notificationService';
 import {
   reconcileRazorpayOrderForAdmin,
   resolveRazorpayCancellation,
@@ -25,7 +35,8 @@ const ALLOWED_ORDER_TRANSITIONS: Record<string, string[]> = {
   CONFIRMED: ['PROCESSING', 'CANCELLED'],
   PROCESSING: ['PACKED', 'CANCELLED'],
   PACKED: ['OUT_FOR_DELIVERY', 'CANCELLED'],
-  OUT_FOR_DELIVERY: ['DELIVERED', 'RETURN_REQUESTED'],
+  OUT_FOR_DELIVERY: ['DELIVERED', 'DELIVERY_FAILED', 'RETURN_REQUESTED', 'CANCELLED'],
+  DELIVERY_FAILED: ['OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'],
   DELIVERED: ['RETURN_REQUESTED'],
   CANCELLED: [],
   RETURN_REQUESTED: ['RETURNED', 'REFUND_INITIATED', 'EXCHANGE_PROCESSING'],
@@ -43,6 +54,7 @@ const updateOrderStatusSchema = z.object({
     'PACKED',
     'OUT_FOR_DELIVERY',
     'DELIVERED',
+    'DELIVERY_FAILED',
     'CANCELLED',
     'RETURN_REQUESTED',
     'RETURNED',
@@ -51,6 +63,22 @@ const updateOrderStatusSchema = z.object({
     'EXCHANGE_PROCESSING',
   ]),
   reason: z.string().trim().max(300).optional(),
+});
+
+const assignDeliverySchema = z.object({
+  staffId: z.string().min(1, 'Select a delivery staff member'),
+});
+
+const updateExpectedDeliverySchema = z.object({
+  expectedDeliveryDate: z.string().min(1, 'Expected delivery date is required'),
+  note: z.string().trim().max(250).optional(),
+});
+
+const createDeliveryStaffSchema = z.object({
+  fullName: z.string().trim().min(2).max(100),
+  email: z.string().trim().toLowerCase().email(),
+  phone: z.string().trim().regex(/^[6-9]\d{9}$/).optional().or(z.literal('')),
+  password: z.string().min(8).max(128),
 });
 
 // GET /api/admin/dashboard
@@ -162,8 +190,12 @@ router.get('/orders', async (req, res) => {
     include: {
       user: { select: { id: true, fullName: true, email: true, phone: true } },
       items: true,
-      payments: true,
+      payments: { orderBy: { createdAt: 'desc' } },
       invoice: true,
+      deliveryAssignment: {
+        include: { staff: { select: { id: true, fullName: true, email: true } } },
+      },
+      statusHistory: { orderBy: { createdAt: 'asc' } },
     },
   });
 
@@ -238,9 +270,13 @@ router.get('/orders/:id', async (req, res) => {
     include: {
       user: { select: { id: true, fullName: true, email: true, phone: true } },
       items: true,
-      payments: true,
+      payments: { orderBy: { createdAt: 'desc' } },
       invoice: true,
       returnRequests: true,
+      deliveryAssignment: {
+        include: { staff: { select: { id: true, fullName: true, email: true } } },
+      },
+      statusHistory: { orderBy: { createdAt: 'asc' } },
     },
   });
   if (!order) {
@@ -297,6 +333,7 @@ router.patch('/orders/:id/status', validateBody(updateOrderStatusSchema), async 
       }
     }
 
+    const deductedInventoryIds: string[] = [];
     const updated = await prisma.$transaction(async (tx) => {
       if (nextStatus === 'CANCELLED') {
         const changed = await tx.order.updateMany({
@@ -319,9 +356,22 @@ router.patch('/orders/:id/status', validateBody(updateOrderStatusSchema), async 
             `Cancelled by admin ${req.admin!.email}${reason ? `: ${reason}` : ''}`,
           );
         }
+        await recordOrderStatusHistory(tx, {
+          orderId: order.id,
+          previousStatus: order.status,
+          newStatus: nextStatus,
+          changedByRole: 'ADMIN',
+          changedByEmail: req.admin!.email,
+          note: reason || 'Cancelled by administrator',
+        });
         return tx.order.findUniqueOrThrow({
           where: { id: order.id },
-          include: { items: true, payments: true, invoice: true },
+          include: {
+            items: true,
+            payments: true,
+            invoice: true,
+            statusHistory: { orderBy: { createdAt: 'asc' } },
+          },
         });
       }
 
@@ -332,6 +382,7 @@ router.patch('/orders/:id/status', validateBody(updateOrderStatusSchema), async 
             where: { productId: item.productId, variantId: item.variantId },
           });
           if (!inv) continue;
+          deductedInventoryIds.push(inv.id);
           const releaseReserved = Math.min(inv.reservedStock, item.quantity);
           const deductCurrent = Math.min(inv.currentStock, item.quantity);
           await tx.inventory.update({
@@ -364,7 +415,7 @@ router.patch('/orders/:id/status', validateBody(updateOrderStatusSchema), async 
         }
       }
 
-      return tx.order.update({
+      const nextOrder = await tx.order.update({
         where: { id: order.id },
         data: {
           status: nextStatus,
@@ -372,8 +423,24 @@ router.patch('/orders/:id/status', validateBody(updateOrderStatusSchema), async 
             ? { paymentStatus: 'PAID' }
             : {}),
         },
-        include: { items: true, payments: true, invoice: true },
+        include: {
+          items: true,
+          payments: true,
+          invoice: true,
+          statusHistory: { orderBy: { createdAt: 'asc' } },
+        },
       });
+
+      await recordOrderStatusHistory(tx, {
+        orderId: order.id,
+        previousStatus: order.status,
+        newStatus: nextStatus,
+        changedByRole: 'ADMIN',
+        changedByEmail: req.admin!.email,
+        note: reason ?? null,
+      });
+
+      return nextOrder;
     });
 
     if (!updated) {
@@ -385,9 +452,14 @@ router.patch('/orders/:id/status', validateBody(updateOrderStatusSchema), async 
     }
 
     res.json({ order: updated });
-    notifyOrderStatusChange(updated.id, nextStatus).catch((err) => {
-      console.error('WhatsApp order status notification error:', err);
+    notifyOrderStatusChange(updated.id, nextStatus, reason).catch((err) => {
+      console.error('Email order status notification error:', err);
     });
+    if (deductedInventoryIds.length > 0) {
+      checkAndNotifyInventoryAlerts(deductedInventoryIds).catch((err) => {
+        console.error('Post-delivery inventory alert error:', err);
+      });
+    }
   } catch (err) {
     console.error('Admin update order status error:', err);
     res.status(500).json({ error: 'Unable to update order status.' });
@@ -436,13 +508,210 @@ router.get('/orders/:id/invoice/pdf', async (req, res) => {
   }
 });
 
+// GET /api/admin/delivery-staff
+router.get('/delivery-staff', async (_req, res) => {
+  const staff = await prisma.adminUser.findMany({
+    where: { role: 'DELIVERY_STAFF', isActive: true },
+    orderBy: { fullName: 'asc' },
+    select: { id: true, fullName: true, email: true, phone: true, isActive: true },
+  });
+  res.json({ staff });
+});
+
+// POST /api/admin/delivery-staff
+router.post(
+  '/delivery-staff',
+  validateBody(createDeliveryStaffSchema),
+  async (req, res) => {
+    try {
+      const { fullName, email, phone, password } = req.body as z.infer<
+        typeof createDeliveryStaffSchema
+      >;
+      const existing = await prisma.adminUser.findUnique({ where: { email } });
+      if (existing) {
+        res.status(409).json({ error: 'An admin or delivery staff user already uses that email.' });
+        return;
+      }
+      const staff = await prisma.adminUser.create({
+        data: {
+          fullName,
+          email,
+          phone: phone || null,
+          passwordHash: await bcrypt.hash(password, 12),
+          role: 'DELIVERY_STAFF',
+        },
+        select: { id: true, fullName: true, email: true, phone: true, role: true },
+      });
+      res.status(201).json({ staff });
+    } catch (err) {
+      console.error('Create delivery staff error:', err);
+      res.status(500).json({ error: 'Unable to create delivery staff account.' });
+    }
+  },
+);
+
+// POST /api/admin/orders/:id/assign-delivery
+router.post(
+  '/orders/:id/assign-delivery',
+  validateBody(assignDeliverySchema),
+  async (req, res) => {
+    try {
+      const orderId = String(req.params.id);
+      const { staffId } = req.body as z.infer<typeof assignDeliverySchema>;
+
+      const [order, staff] = await Promise.all([
+        prisma.order.findUnique({ where: { id: orderId } }),
+        prisma.adminUser.findFirst({
+          where: { id: staffId, role: 'DELIVERY_STAFF', isActive: true },
+          select: { id: true, fullName: true, email: true },
+        }),
+      ]);
+      if (!order) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+      if (!staff) {
+        res.status(404).json({ error: 'Active delivery staff member not found.' });
+        return;
+      }
+      if (['CANCELLED', 'DELIVERED', 'REFUNDED'].includes(order.status)) {
+        res.status(409).json({ error: `Cannot assign delivery for ${order.status} order.` });
+        return;
+      }
+
+      const assignment = await prisma.$transaction(async (tx) => {
+        const upserted = await tx.deliveryAssignment.upsert({
+          where: { orderId: order.id },
+          update: {
+            staffId: staff.id,
+            status: 'ASSIGNED',
+            codAmountToCollect:
+              order.paymentMethod === 'COD' && order.paymentStatus !== 'PAID'
+                ? order.totalAmount
+                : 0,
+            failedReason: null,
+          },
+          create: {
+            orderId: order.id,
+            staffId: staff.id,
+            status: 'ASSIGNED',
+            codAmountToCollect:
+              order.paymentMethod === 'COD' && order.paymentStatus !== 'PAID'
+                ? order.totalAmount
+                : 0,
+          },
+          include: { staff: { select: { id: true, fullName: true, email: true } } },
+        });
+        await recordOrderStatusHistory(tx, {
+          orderId: order.id,
+          previousStatus: order.status,
+          newStatus: order.status,
+          changedByRole: 'ADMIN',
+          changedByEmail: req.admin!.email,
+          note: `Assigned delivery to ${staff.fullName}`,
+        });
+        return upserted;
+      });
+
+      res.json({ assignment });
+      notifyDeliveryAssigned(order.id, staff.fullName).catch((err) => {
+        console.error('Delivery assignment email error:', err);
+      });
+    } catch (err) {
+      console.error('Assign delivery error:', err);
+      res.status(500).json({ error: 'Unable to assign delivery staff.' });
+    }
+  },
+);
+
+// PATCH /api/admin/orders/:id/expected-delivery
+router.patch(
+  '/orders/:id/expected-delivery',
+  validateBody(updateExpectedDeliverySchema),
+  async (req, res) => {
+    try {
+      const orderId = String(req.params.id);
+      const { expectedDeliveryDate, note } = req.body as z.infer<
+        typeof updateExpectedDeliverySchema
+      >;
+      const parsedDate = new Date(expectedDeliveryDate);
+      if (Number.isNaN(parsedDate.getTime())) {
+        res.status(400).json({ error: 'Invalid expected delivery date.' });
+        return;
+      }
+
+      const existing = await prisma.order.findUnique({ where: { id: orderId } });
+      if (!existing) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+
+      const updated = await prisma.$transaction(async (tx) => {
+        const ord = await tx.order.update({
+          where: { id: orderId },
+          data: { expectedDeliveryDate: parsedDate },
+          include: {
+            items: true,
+            payments: true,
+            invoice: true,
+            statusHistory: { orderBy: { createdAt: 'asc' } },
+          },
+        });
+        await recordOrderStatusHistory(tx, {
+          orderId,
+          previousStatus: existing.status,
+          newStatus: existing.status,
+          changedByRole: 'ADMIN',
+          changedByEmail: req.admin!.email,
+          note: note || `Expected delivery updated to ${parsedDate.toISOString().slice(0, 10)}`,
+        });
+        return ord;
+      });
+
+      res.json({ order: updated });
+    } catch (err) {
+      console.error('Expected delivery date update error:', err);
+      res.status(500).json({ error: 'Unable to update expected delivery date.' });
+    }
+  },
+);
+
 // POST /api/admin/reminders/run (Trigger automated 1-day-before & day-of reminder job)
 router.post('/reminders/run', async (_req, res) => {
   const result = await runDeliveryReminders(new Date());
   res.json(result);
 });
 
-// GET /api/admin/whatsapp-logs
+// GET /api/admin/email-logs
+router.get('/email-logs', async (_req, res) => {
+  const [logs, legacyWhatsappLogCount] = await Promise.all([
+    prisma.emailNotificationLog.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    }),
+    prisma.whatsappNotificationLog.count().catch(() => 0),
+  ]);
+  res.json({
+    logs,
+    gmailConfigured: isGmailConfigured(),
+    senderEmail: env.gmailSenderEmail || null,
+    ownerEmailConfigured: Boolean(env.businessOwnerEmail),
+    legacyWhatsappLogCount,
+    scheduler: getReminderSchedulerStatus(),
+  });
+});
+
+// POST /api/admin/email-logs/:id/retry
+router.post('/email-logs/:id/retry', async (req, res) => {
+  const updated = await retryEmailNotificationLog(String(req.params.id));
+  if (!updated) {
+    res.status(404).json({ error: 'Email notification log not found.' });
+    return;
+  }
+  res.json({ log: updated });
+});
+
+// GET /api/admin/whatsapp-logs (Read-only historical archive of retired WhatsApp logs)
 router.get('/whatsapp-logs', async (_req, res) => {
   const logs = await prisma.whatsappNotificationLog.findMany({
     orderBy: { createdAt: 'desc' },
@@ -450,20 +719,9 @@ router.get('/whatsapp-logs', async (_req, res) => {
   });
   res.json({
     logs,
-    whatsappConfigured: isWhatsAppConfigured(),
-    ownerNumberConfigured: Boolean(env.ownerWhatsappNumber),
+    retired: true,
     scheduler: getReminderSchedulerStatus(),
   });
-});
-
-// POST /api/admin/whatsapp-logs/:id/retry
-router.post('/whatsapp-logs/:id/retry', async (req, res) => {
-  const updated = await retryWhatsappLog(String(req.params.id));
-  if (!updated) {
-    res.status(404).json({ error: 'Notification log not found.' });
-    return;
-  }
-  res.json({ log: updated });
 });
 
 // GET /api/admin/reports

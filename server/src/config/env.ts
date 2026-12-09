@@ -6,9 +6,12 @@ import {
 
 dotenv.config();
 
-const jwtSecret = process.env.JWT_SECRET;
+const jwtSecret =
+  process.env.JWT_SECRET?.trim() || process.env.SESSION_SECRET?.trim();
 if (!jwtSecret || jwtSecret.length < 16) {
-  throw new Error('JWT_SECRET environment variable must be set (minimum 16 characters).');
+  throw new Error(
+    'JWT_SECRET (or SESSION_SECRET) environment variable must be set (minimum 16 characters).',
+  );
 }
 
 export const env = {
@@ -18,6 +21,10 @@ export const env = {
     process.env.FRONTEND_URL ||
     process.env.RENDER_EXTERNAL_URL ||
     'http://localhost:5173',
+  backendUrl:
+    process.env.BACKEND_URL ||
+    process.env.RENDER_EXTERNAL_URL ||
+    `http://localhost:${Number(process.env.PORT || 4000)}`,
   jwtSecret,
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
   isProd: process.env.NODE_ENV === 'production',
@@ -27,20 +34,18 @@ export const env = {
   razorpayTestWebhookSecret: process.env.RAZORPAY_TEST_WEBHOOK_SECRET?.trim() || '',
   razorpayLiveWebhookSecret: process.env.RAZORPAY_LIVE_WEBHOOK_SECRET?.trim() || '',
   razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET?.trim() || '',
-  whatsappAccessToken: process.env.WHATSAPP_ACCESS_TOKEN?.trim() || '',
-  whatsappPhoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID?.trim() || '',
-  whatsappBusinessAccountId: process.env.WHATSAPP_BUSINESS_ACCOUNT_ID?.trim() || '',
-  whatsappWebhookVerifyToken: process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN?.trim() || '',
-  whatsappAppSecret: process.env.WHATSAPP_APP_SECRET?.trim() || '',
-  ownerWhatsappNumber: process.env.OWNER_WHATSAPP_NUMBER?.trim() || '',
-  smsProvider: (process.env.SMS_PROVIDER?.trim().toLowerCase() || '') as
-    | ''
-    | 'msg91'
-    | 'fast2sms'
-    | 'twilio',
+  googleClientId: process.env.GOOGLE_CLIENT_ID?.trim() || '',
+  googleClientSecret: process.env.GOOGLE_CLIENT_SECRET?.trim() || '',
+  googleCallbackUrl: process.env.GOOGLE_CALLBACK_URL?.trim() || '',
+  gmailClientId: process.env.GMAIL_CLIENT_ID?.trim() || '',
+  gmailClientSecret: process.env.GMAIL_CLIENT_SECRET?.trim() || '',
+  gmailRefreshToken: process.env.GMAIL_REFRESH_TOKEN?.trim() || '',
+  gmailSenderEmail: process.env.GMAIL_SENDER_EMAIL?.trim() || '',
+  businessOwnerEmail: process.env.BUSINESS_OWNER_EMAIL?.trim() || '',
+  smsProvider: process.env.SMS_PROVIDER?.trim().toLowerCase() || '',
   smsApiKey: process.env.SMS_API_KEY?.trim() || '',
   smsTemplateId: process.env.SMS_TEMPLATE_ID?.trim() || '',
-  smsSenderId: process.env.SMS_SENDER_ID?.trim() || '',
+  smsSenderId: process.env.SMS_SENDER_ID?.trim() || 'YUVA360',
   twilioAccountSid: process.env.TWILIO_ACCOUNT_SID?.trim() || '',
   twilioAuthToken: process.env.TWILIO_AUTH_TOKEN?.trim() || '',
   twilioFromNumber: process.env.TWILIO_FROM_NUMBER?.trim() || '',
@@ -78,8 +83,23 @@ export function getRazorpayWebhookSecret(): string {
   );
 }
 
-export function isWhatsAppConfigured(): boolean {
-  return Boolean(env.whatsappAccessToken && env.whatsappPhoneNumberId);
+export function isGoogleAuthConfigured(): boolean {
+  return Boolean(env.googleClientId && env.googleClientSecret);
+}
+
+export function getGoogleCallbackUrl(): string {
+  if (env.googleCallbackUrl) return env.googleCallbackUrl;
+  const base = (env.backendUrl || env.frontendUrl || 'http://localhost:4000').replace(/\/+$/, '');
+  return `${base}/api/auth/google/callback`;
+}
+
+export function isGmailConfigured(): boolean {
+  return Boolean(
+    env.gmailClientId &&
+      env.gmailClientSecret &&
+      env.gmailRefreshToken &&
+      env.gmailSenderEmail,
+  );
 }
 
 export function isSmsConfigured(): boolean {

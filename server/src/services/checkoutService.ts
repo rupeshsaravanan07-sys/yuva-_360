@@ -2,7 +2,30 @@ import crypto from 'crypto';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import type { RazorpayMode } from '../config/razorpayConfig';
-import { notifyOrderConfirmation } from './whatsappService';
+import { notifyOrderConfirmation } from './notificationService';
+
+export async function recordOrderStatusHistory(
+  tx: Prisma.TransactionClient,
+  params: {
+    orderId: string;
+    previousStatus: string | null;
+    newStatus: string;
+    changedByRole: 'CUSTOMER' | 'ADMIN' | 'DELIVERY_STAFF' | 'SYSTEM';
+    changedByEmail?: string | null;
+    note?: string | null;
+  },
+) {
+  await tx.orderStatusHistory.create({
+    data: {
+      orderId: params.orderId,
+      previousStatus: params.previousStatus,
+      newStatus: params.newStatus,
+      changedByRole: params.changedByRole,
+      changedByEmail: params.changedByEmail ?? null,
+      note: params.note ?? null,
+    },
+  });
+}
 
 export class CheckoutError extends Error {
   statusCode: number;
@@ -585,6 +608,14 @@ export async function finalizeRazorpayPayment(params: {
         `Razorpay payment ${params.razorpayPaymentId}`,
       );
 
+      await recordOrderStatusHistory(tx, {
+        orderId: payment.order.id,
+        previousStatus: payment.order.status,
+        newStatus: 'CONFIRMED',
+        changedByRole: 'SYSTEM',
+        note: `Razorpay payment ${params.razorpayPaymentId} verified and captured`,
+      });
+
       const capturedPayment = await tx.payment.updateMany({
         where: {
           id: payment.id,
@@ -636,7 +667,7 @@ export async function finalizeRazorpayPayment(params: {
 
   if (!txResult.alreadyProcessed) {
     await notifyOrderConfirmation(txResult.order.id).catch((err) => {
-      console.error('WhatsApp order confirmation dispatch failed:', err);
+      console.error('Email order confirmation dispatch failed:', err);
     });
   }
 

@@ -1,159 +1,95 @@
-import { env } from '../config/env';
 import { prisma } from '../lib/prisma';
-import { sendTemplateMessage } from './whatsappService';
+import { getDateKeyIst, notifyDeliveryReminder } from './notificationService';
 
 export const REMINDER_INTERVAL_MINUTES = 15;
 
-let lastReminderRunAt: string | null = null;
+let lastReminderRunAt: Date | null = null;
 let lastReminderResult: { dayBeforeQueued: number; dayOfQueued: number } | null = null;
 
 export function getReminderSchedulerStatus() {
   return {
     automatic: true,
+    timezone: 'Asia/Kolkata',
     intervalMinutes: REMINDER_INTERVAL_MINUTES,
-    lastRunAt: lastReminderRunAt,
+    lastRunAt: lastReminderRunAt ? lastReminderRunAt.toISOString() : null,
     lastResult: lastReminderResult,
   };
 }
 
-function startOfDayUTC(d: Date): Date {
-  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, 0, 0, 0));
-}
-
-function endOfDayUTC(d: Date): Date {
-  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 23, 59, 59, 999));
+function addDaysUtcNoon(dateKeyIst: string, days: number): string {
+  const [y, m, d] = dateKeyIst.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return getDateKeyIst(dt);
 }
 
 /**
- * Automated delivery reminders:
- * - One day before expected delivery date -> customer + owner
- * - On expected delivery date -> customer + owner
- * Skips cancelled and already-delivered orders, and guarantees zero duplicate reminders.
+ * Finds orders whose expectedDeliveryDate (evaluated in Asia/Kolkata timezone)
+ * is tomorrow (1-day-before reminder) or today (delivery-day reminder),
+ * and dispatches Gmail notifications to customer and business owner.
+ *
+ * Excludes CANCELLED, DELIVERED, RETURNED, and REFUNDED orders,
+ * handles expectedDeliveryDate changes cleanly, and guarantees idempotency per target IST date.
  */
 export async function runDeliveryReminders(referenceDate = new Date()) {
-  const todayStart = startOfDayUTC(referenceDate);
-  const todayEnd = endOfDayUTC(referenceDate);
+  const todayIst = getDateKeyIst(referenceDate);
+  const tomorrowIst = addDaysUtcNoon(todayIst, 1);
 
-  const tomorrowRef = new Date(todayStart);
-  tomorrowRef.setUTCDate(tomorrowRef.getUTCDate() + 1);
-  const tomorrowStart = startOfDayUTC(tomorrowRef);
-  const tomorrowEnd = endOfDayUTC(tomorrowRef);
+  const terminalStatuses = ['CANCELLED', 'DELIVERED', 'RETURNED', 'REFUNDED'];
 
-  const excludedStatuses = ['CANCELLED', 'DELIVERED', 'RETURNED', 'REFUNDED'];
+  // Query all active non-terminal orders with a scheduled expectedDeliveryDate in a narrow 4-day UTC window around IST today/tomorrow
+  const [ty, tm, td] = todayIst.split('-').map(Number);
+  const windowStart = new Date(Date.UTC(ty, tm - 1, td - 1, 0, 0, 0));
+  const windowEnd = new Date(Date.UTC(ty, tm - 1, td + 2, 23, 59, 59, 999));
 
-  const [dayBeforeCandidates, dayOfCandidates] = await Promise.all([
-    prisma.order.findMany({
-      where: {
-        status: { notIn: excludedStatuses },
-        expectedDeliveryDate: { gte: tomorrowStart, lte: tomorrowEnd },
+  const candidates = await prisma.order.findMany({
+    where: {
+      status: { notIn: terminalStatuses },
+      expectedDeliveryDate: {
+        gte: windowStart,
+        lte: windowEnd,
       },
-      include: {
-        user: { select: { fullName: true, phone: true } },
-        items: true,
-      },
-    }),
-    prisma.order.findMany({
-      where: {
-        status: { notIn: excludedStatuses },
-        expectedDeliveryDate: { gte: todayStart, lte: todayEnd },
-      },
-      include: {
-        user: { select: { fullName: true, phone: true } },
-        items: true,
-      },
-    }),
-  ]);
-
-  const ownerPhone =
-    env.ownerWhatsappNumber || process.env.OWNER_WHATSAPP_NUMBER || 'PENDING_OWNER_NUMBER';
+    },
+    include: { deliveryAssignment: { select: { id: true } } },
+  });
 
   let dayBeforeQueued = 0;
   let dayOfQueued = 0;
 
-  for (const order of dayBeforeCandidates) {
-    const alreadySent = await prisma.whatsappNotificationLog.findFirst({
-      where: { orderId: order.id, eventType: 'DELIVERY_REMINDER_DAY_BEFORE' },
-      select: { id: true },
-    });
-    if (alreadySent) continue;
+  for (const order of candidates) {
+    if (!order.expectedDeliveryDate) continue;
+    const expectedIst = getDateKeyIst(order.expectedDeliveryDate);
 
-    const placeholders = {
-      customerName: order.user.fullName,
-      orderId: order.orderNumber,
-      orderDate: order.createdAt.toLocaleDateString('en-IN'),
-      productDetails: order.items.map((i) => `${i.productName} x${i.quantity}`).join(', ') || 'Sports gear',
-      totalAmount: `INR ${order.totalAmount}`,
-      deliveryDate: order.expectedDeliveryDate?.toLocaleDateString('en-IN') || 'Tomorrow',
-      orderStatus: order.status,
-    };
-
-    await Promise.all([
-      sendTemplateMessage({
-        orderId: order.id,
-        recipientRole: 'CUSTOMER',
-        recipientPhone: order.user.phone || 'PENDING_PHONE',
-        eventType: 'DELIVERY_REMINDER_DAY_BEFORE',
-        templateName: 'delivery_reminder_day_before_customer',
-        placeholders,
-        dedupe: true,
-      }),
-      sendTemplateMessage({
-        orderId: order.id,
-        recipientRole: 'OWNER',
-        recipientPhone: ownerPhone,
-        eventType: 'DELIVERY_REMINDER_DAY_BEFORE',
-        templateName: 'delivery_reminder_day_before_owner',
-        placeholders,
-        dedupe: true,
-      }),
-    ]);
-
-    dayBeforeQueued += 1;
+    if (expectedIst === tomorrowIst) {
+      const res = await notifyDeliveryReminder(order.id, 'DAY_BEFORE', expectedIst);
+      if (res.customerSent || res.ownerSent) {
+        dayBeforeQueued += 1;
+        if (order.deliveryAssignment) {
+          await prisma.deliveryAssignment
+            .update({
+              where: { id: order.deliveryAssignment.id },
+              data: { reminderDayBeforeSentAt: new Date() },
+            })
+            .catch(() => {});
+        }
+      }
+    } else if (expectedIst === todayIst) {
+      const res = await notifyDeliveryReminder(order.id, 'DAY_OF', expectedIst);
+      if (res.customerSent || res.ownerSent) {
+        dayOfQueued += 1;
+        if (order.deliveryAssignment) {
+          await prisma.deliveryAssignment
+            .update({
+              where: { id: order.deliveryAssignment.id },
+              data: { reminderDayOfSentAt: new Date() },
+            })
+            .catch(() => {});
+        }
+      }
+    }
   }
 
-  for (const order of dayOfCandidates) {
-    const alreadySent = await prisma.whatsappNotificationLog.findFirst({
-      where: { orderId: order.id, eventType: 'DELIVERY_REMINDER_DAY_OF' },
-      select: { id: true },
-    });
-    if (alreadySent) continue;
-
-    const placeholders = {
-      customerName: order.user.fullName,
-      orderId: order.orderNumber,
-      orderDate: order.createdAt.toLocaleDateString('en-IN'),
-      productDetails: order.items.map((i) => `${i.productName} x${i.quantity}`).join(', ') || 'Sports gear',
-      totalAmount: `INR ${order.totalAmount}`,
-      deliveryDate: order.expectedDeliveryDate?.toLocaleDateString('en-IN') || 'Today',
-      orderStatus: order.status,
-    };
-
-    await Promise.all([
-      sendTemplateMessage({
-        orderId: order.id,
-        recipientRole: 'CUSTOMER',
-        recipientPhone: order.user.phone || 'PENDING_PHONE',
-        eventType: 'DELIVERY_REMINDER_DAY_OF',
-        templateName: 'delivery_reminder_day_of_customer',
-        placeholders,
-        dedupe: true,
-      }),
-      sendTemplateMessage({
-        orderId: order.id,
-        recipientRole: 'OWNER',
-        recipientPhone: ownerPhone,
-        eventType: 'DELIVERY_REMINDER_DAY_OF',
-        templateName: 'delivery_reminder_day_of_owner',
-        placeholders,
-        dedupe: true,
-      }),
-    ]);
-
-    dayOfQueued += 1;
-  }
-
-  const result = { dayBeforeQueued, dayOfQueued };
-  lastReminderRunAt = new Date().toISOString();
-  lastReminderResult = result;
-  return result;
+  lastReminderRunAt = new Date();
+  lastReminderResult = { dayBeforeQueued, dayOfQueued };
+  return lastReminderResult;
 }

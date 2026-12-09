@@ -15,6 +15,7 @@ export interface AdminOrder {
   deliveryPincode: string;
   shippingAddressJson: string;
   createdAt: string;
+  expectedDeliveryDate?: string | null;
   user: { id: string; fullName: string; email: string | null; phone: string | null };
   items: Array<{ id: string; productName: string; variantLabel: string | null; quantity: number; lineTotal: number }>;
   payments?: Array<{
@@ -25,11 +26,33 @@ export interface AdminOrder {
     failureReason: string | null;
     stockReservedAt: string | null;
   }>;
+  deliveryAssignment?: {
+    id: string;
+    staffId: string;
+    status: string;
+    failedReason: string | null;
+    staff: { id: string; fullName: string; email: string };
+  } | null;
+  statusHistory?: Array<{
+    id: string;
+    newStatus: string;
+    changedByRole: string;
+    note: string | null;
+    createdAt: string;
+  }>;
   invoice: { invoiceNumber: string } | null;
+}
+
+export interface DeliveryStaffSummary {
+  id: string;
+  fullName: string;
+  email: string;
+  phone: string | null;
 }
 
 interface AdminOrdersTabProps {
   orders: AdminOrder[];
+  deliveryStaff?: DeliveryStaffSummary[];
   onRefresh: () => Promise<void>;
 }
 
@@ -38,7 +61,8 @@ const TRANSITIONS: Record<string, string[]> = {
   CONFIRMED: ['PROCESSING', 'CANCELLED'],
   PROCESSING: ['PACKED', 'CANCELLED'],
   PACKED: ['OUT_FOR_DELIVERY', 'CANCELLED'],
-  OUT_FOR_DELIVERY: ['DELIVERED', 'RETURN_REQUESTED'],
+  OUT_FOR_DELIVERY: ['DELIVERED', 'DELIVERY_FAILED', 'RETURN_REQUESTED', 'CANCELLED'],
+  DELIVERY_FAILED: ['OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED'],
   DELIVERED: ['RETURN_REQUESTED'],
   RETURN_REQUESTED: ['RETURNED', 'REFUND_INITIATED', 'EXCHANGE_PROCESSING'],
   RETURNED: ['REFUND_INITIATED', 'EXCHANGE_PROCESSING'],
@@ -47,6 +71,7 @@ const TRANSITIONS: Record<string, string[]> = {
 
 export const AdminOrdersTab: React.FC<AdminOrdersTabProps> = ({
   orders,
+  deliveryStaff = [],
   onRefresh,
 }) => {
   const [search, setSearch] = useState('');
@@ -56,6 +81,9 @@ export const AdminOrdersTab: React.FC<AdminOrdersTabProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [reconciling, setReconciling] = useState(false);
   const [reconcileMessage, setReconcileMessage] = useState<string | null>(null);
+  const [selectedStaffId, setSelectedStaffId] = useState('');
+  const [expectedDateInput, setExpectedDateInput] = useState('');
+  const [savingDelivery, setSavingDelivery] = useState(false);
 
   const filtered = orders.filter((o) => {
     if (statusFilter !== 'ALL' && o.status !== statusFilter) return false;
@@ -115,6 +143,52 @@ export const AdminOrdersTab: React.FC<AdminOrdersTabProps> = ({
       setError('Unable to reach reconciliation endpoint.');
     } finally {
       setReconciling(false);
+    }
+  };
+
+  const handleAssignDelivery = async (orderId: string) => {
+    if (!selectedStaffId) return;
+    setError(null);
+    setSavingDelivery(true);
+    try {
+      const res = await fetch(`/api/admin/orders/${orderId}/assign-delivery`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ staffId: selectedStaffId }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Unable to assign delivery staff.');
+        return;
+      }
+      setSelected(null);
+      await onRefresh();
+    } finally {
+      setSavingDelivery(false);
+    }
+  };
+
+  const handleUpdateExpectedDate = async (orderId: string) => {
+    if (!expectedDateInput) return;
+    setError(null);
+    setSavingDelivery(true);
+    try {
+      const res = await fetch(`/api/admin/orders/${orderId}/expected-delivery`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ expectedDeliveryDate: expectedDateInput }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Unable to update delivery date.');
+        return;
+      }
+      setSelected(null);
+      await onRefresh();
+    } finally {
+      setSavingDelivery(false);
     }
   };
 
@@ -220,6 +294,12 @@ export const AdminOrdersTab: React.FC<AdminOrdersTabProps> = ({
                       onClick={() => {
                         setError(null);
                         setReconcileMessage(null);
+                        setSelectedStaffId(ord.deliveryAssignment?.staffId || '');
+                        setExpectedDateInput(
+                          ord.expectedDeliveryDate
+                            ? new Date(ord.expectedDeliveryDate).toISOString().slice(0, 10)
+                            : '',
+                        );
                         setSelected(ord);
                       }}
                       className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2.5 py-1.5 text-xs text-zinc-200 hover:border-[#C8FF00]"
@@ -369,6 +449,77 @@ export const AdminOrdersTab: React.FC<AdminOrdersTabProps> = ({
                   )}
                 </div>
               </div>
+
+              <div className="rounded-xl border border-white/10 bg-black/30 p-3.5 space-y-3">
+                <div className="font-semibold text-white uppercase">Delivery Team &amp; Schedule</div>
+                <p className="text-zinc-400">
+                  Assigned:{' '}
+                  <strong className="text-zinc-200">
+                    {selected.deliveryAssignment
+                      ? `${selected.deliveryAssignment.staff.fullName} (${selected.deliveryAssignment.status})`
+                      : 'Unassigned'}
+                  </strong>
+                </p>
+                {deliveryStaff.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    <select
+                      value={selectedStaffId}
+                      onChange={(e) => setSelectedStaffId(e.target.value)}
+                      className="rounded-lg border border-white/15 bg-black/50 px-3 py-1.5 text-xs text-white"
+                    >
+                      <option value="">Select Delivery Staff...</option>
+                      {deliveryStaff.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.fullName} ({s.email})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={savingDelivery || !selectedStaffId}
+                      onClick={() => void handleAssignDelivery(selected.id)}
+                      className="rounded-lg border border-[#C8FF00]/40 bg-[#C8FF00]/10 px-3 py-1.5 text-xs font-bold text-[#C8FF00] uppercase disabled:opacity-50"
+                    >
+                      Assign Staff
+                    </button>
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="date"
+                    value={expectedDateInput}
+                    onChange={(e) => setExpectedDateInput(e.target.value)}
+                    className="rounded-lg border border-white/15 bg-black/50 px-3 py-1.5 text-xs text-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingDelivery || !expectedDateInput}
+                    onClick={() => void handleUpdateExpectedDate(selected.id)}
+                    className="rounded-lg border border-white/20 px-3 py-1.5 text-xs font-semibold text-zinc-200 uppercase hover:border-[#C8FF00] disabled:opacity-50"
+                  >
+                    Update Expected Date
+                  </button>
+                </div>
+              </div>
+
+              {selected.statusHistory && selected.statusHistory.length > 0 && (
+                <div className="rounded-xl border border-white/10 bg-black/30 p-3.5">
+                  <div className="font-semibold text-white uppercase">Status History</div>
+                  <ul className="mt-2 space-y-1.5">
+                    {selected.statusHistory.map((h) => (
+                      <li key={h.id} className="flex justify-between gap-2 text-zinc-300">
+                        <span>
+                          <strong>{h.newStatus}</strong> ({h.changedByRole})
+                          {h.note ? ` — ${h.note}` : ''}
+                        </span>
+                        <span className="font-mono text-[11px] text-zinc-500">
+                          {new Date(h.createdAt).toLocaleString('en-IN')}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           </div>
         </div>

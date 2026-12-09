@@ -11,7 +11,7 @@ import {
   LogOut,
   ExternalLink,
   AlertTriangle,
-  MessageSquare,
+  Mail,
   RotateCcw,
   Clock,
 } from 'lucide-react';
@@ -19,7 +19,7 @@ import { formatINR } from '../../utils/format';
 import { BrandLogo } from '../../components/BrandLogo';
 import { AdminCategory, AdminProduct, AdminProductsTab } from './AdminProductsTab';
 import { AdminInventoryRow, AdminInventoryTab } from './AdminInventoryTab';
-import { AdminOrder, AdminOrdersTab } from './AdminOrdersTab';
+import { AdminOrder, AdminOrdersTab, DeliveryStaffSummary } from './AdminOrdersTab';
 import { AdminPincodesTab, PinRateRow } from './AdminPincodesTab';
 import { AdminReturnRow, AdminReturnsTab, ReturnPolicyData } from './AdminReturnsTab';
 
@@ -74,17 +74,40 @@ interface CustomerRow {
   _count: { orders: number; addresses: number };
 }
 
-interface WhatsappLogRow {
+interface EmailLogRow {
   id: string;
   orderId: string | null;
   recipientRole: string;
-  recipientPhone: string;
-  eventType: string;
-  templateName: string;
-  status: string;
-  providerMessageId: string | null;
-  errorMessage: string | null;
+  recipientEmail: string;
+  notificationType: string;
+  subject: string;
+  deliveryStatus: string;
+  gmailMessageId: string | null;
+  attemptCount: number;
+  errorDetails: string | null;
+  hasAttachment: boolean;
   createdAt: string;
+}
+
+interface DeliveryAssignmentRow {
+  id: string;
+  orderId: string;
+  status: string;
+  codAmountToCollect: number;
+  codCollected: boolean;
+  failedReason: string | null;
+  order: {
+    id: string;
+    orderNumber: string;
+    status: string;
+    paymentMethod: string;
+    paymentStatus: string;
+    totalAmount: number;
+    deliveryPincode: string;
+    shippingAddressJson: string;
+    expectedDeliveryDate: string | null;
+    user: { fullName: string; email: string | null; phone: string | null };
+  };
 }
 
 export const AdminDashboardPage: React.FC = () => {
@@ -101,19 +124,33 @@ export const AdminDashboardPage: React.FC = () => {
   const [pincodes, setPincodes] = useState<PinRateRow[]>([]);
   const [reports, setReports] = useState<ReportsData | null>(null);
   const [customers, setCustomers] = useState<CustomerRow[]>([]);
-  const [waLogs, setWaLogs] = useState<WhatsappLogRow[]>([]);
-  const [waConfigured, setWaConfigured] = useState(false);
-  const [waScheduler, setWaScheduler] = useState<{
+  const [deliveryStaff, setDeliveryStaff] = useState<DeliveryStaffSummary[]>([]);
+  const [deliveryAssignments, setDeliveryAssignments] = useState<DeliveryAssignmentRow[]>([]);
+  const [emailLogs, setEmailLogs] = useState<EmailLogRow[]>([]);
+  const [gmailConfigured, setGmailConfigured] = useState(false);
+  const [gmailSenderEmail, setGmailSenderEmail] = useState<string | null>(null);
+  const [ownerEmailConfigured, setOwnerEmailConfigured] = useState(false);
+  const [legacyWaCount, setLegacyWaCount] = useState(0);
+  const [emailScheduler, setEmailScheduler] = useState<{
     automatic: boolean;
+    timezone?: string;
     intervalMinutes: number;
     lastRunAt: string | null;
   } | null>(null);
-  const [waStatusMsg, setWaStatusMsg] = useState<string | null>(null);
+  const [emailStatusMsg, setEmailStatusMsg] = useState<string | null>(null);
   const [returnPolicy, setReturnPolicy] = useState<ReturnPolicyData | null>(null);
   const [returnRows, setReturnRows] = useState<AdminReturnRow[]>([]);
 
-  const loadAll = useCallback(async () => {
-    const [dRes, pRes, cRes, iRes, oRes, pinRes, rRes, cuRes, waRes, polRes, retRes] =
+  const loadAll = useCallback(async (role?: string) => {
+    if (role === 'DELIVERY_STAFF') {
+      const aRes = await fetch('/api/delivery/assignments', { credentials: 'include' });
+      if (aRes.ok) {
+        setDeliveryAssignments((await aRes.json()).assignments ?? []);
+      }
+      return;
+    }
+
+    const [dRes, pRes, cRes, iRes, oRes, pinRes, rRes, cuRes, emailRes, polRes, retRes, staffRes] =
       await Promise.all([
         fetch('/api/admin/dashboard', { credentials: 'include' }),
         fetch('/api/admin/products', { credentials: 'include' }),
@@ -123,9 +160,10 @@ export const AdminDashboardPage: React.FC = () => {
         fetch('/api/admin/pincodes', { credentials: 'include' }),
         fetch('/api/admin/reports', { credentials: 'include' }),
         fetch('/api/admin/customers', { credentials: 'include' }),
-        fetch('/api/admin/whatsapp-logs', { credentials: 'include' }),
+        fetch('/api/admin/email-logs', { credentials: 'include' }),
         fetch('/api/admin/return-policy', { credentials: 'include' }),
         fetch('/api/admin/returns', { credentials: 'include' }),
+        fetch('/api/admin/delivery-staff', { credentials: 'include' }),
       ]);
 
     if (dRes.ok) setDashboard(await dRes.json());
@@ -136,14 +174,18 @@ export const AdminDashboardPage: React.FC = () => {
     if (pinRes.ok) setPincodes((await pinRes.json()).pincodes ?? []);
     if (rRes.ok) setReports(await rRes.json());
     if (cuRes.ok) setCustomers((await cuRes.json()).customers ?? []);
-    if (waRes.ok) {
-      const waData = await waRes.json();
-      setWaLogs(waData.logs ?? []);
-      setWaConfigured(Boolean(waData.whatsappConfigured));
-      setWaScheduler(waData.scheduler ?? null);
+    if (emailRes.ok) {
+      const emailData = await emailRes.json();
+      setEmailLogs(emailData.logs ?? []);
+      setGmailConfigured(Boolean(emailData.gmailConfigured));
+      setGmailSenderEmail(emailData.senderEmail || null);
+      setOwnerEmailConfigured(Boolean(emailData.ownerEmailConfigured));
+      setLegacyWaCount(Number(emailData.legacyWhatsappLogCount || 0));
+      setEmailScheduler(emailData.scheduler ?? null);
     }
     if (polRes.ok) setReturnPolicy((await polRes.json()).policy ?? null);
     if (retRes.ok) setReturnRows((await retRes.json()).returns ?? []);
+    if (staffRes.ok) setDeliveryStaff((await staffRes.json()).staff ?? []);
   }, []);
 
   useEffect(() => {
@@ -153,7 +195,7 @@ export const AdminDashboardPage: React.FC = () => {
         if (res.ok) {
           const data = await res.json();
           setAdmin(data.admin);
-          await loadAll();
+          await loadAll(data.admin?.role);
         }
       } finally {
         setCheckingAuth(false);
@@ -179,17 +221,147 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
   const handleRetryLog = async (logId: string) => {
-    setWaStatusMsg(null);
-    const res = await fetch(`/api/admin/whatsapp-logs/${logId}/retry`, {
+    setEmailStatusMsg(null);
+    const res = await fetch(`/api/admin/email-logs/${logId}/retry`, {
       method: 'POST',
       credentials: 'include',
     });
     const data = await res.json();
     if (res.ok) {
-      setWaStatusMsg(`Retry result: ${data.log.status}${data.log.errorMessage ? ` — ${data.log.errorMessage}` : ''}`);
-      await loadAll();
+      setEmailStatusMsg(
+        `Retry result: ${data.log.deliveryStatus}${data.log.errorDetails ? ` — ${data.log.errorDetails}` : ''}`,
+      );
+      await loadAll(admin.role);
     }
   };
+
+  const handleRunRemindersNow = async () => {
+    setEmailStatusMsg(null);
+    const res = await fetch('/api/admin/reminders/run', {
+      method: 'POST',
+      credentials: 'include',
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setEmailStatusMsg(
+        `Reminder check complete (Asia/Kolkata): ${data.dayBeforeQueued} day-before, ${data.dayOfQueued} delivery-day reminder(s) queued.`,
+      );
+      await loadAll(admin.role);
+    }
+  };
+
+  const handleStaffDeliveryUpdate = async (
+    orderId: string,
+    status: 'PICKED_UP' | 'OUT_FOR_DELIVERY' | 'DELIVERED' | 'DELIVERY_FAILED',
+  ) => {
+    setEmailStatusMsg(null);
+    let note: string | undefined;
+    if (status === 'DELIVERY_FAILED') {
+      const reason = window.prompt('Enter failure reason (e.g., Customer unavailable):');
+      if (!reason || reason.trim().length < 3) return;
+      note = reason.trim();
+    }
+    const res = await fetch(`/api/delivery/assignments/${orderId}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ status, ...(note ? { note } : {}) }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setEmailStatusMsg(data.error || 'Failed to update delivery status.');
+      return;
+    }
+    setEmailStatusMsg(`Delivery updated to ${status}.`);
+    await loadAll(admin.role);
+  };
+
+  if (admin.role === 'DELIVERY_STAFF') {
+    return (
+      <div className="min-h-screen bg-[#07080c] p-6 text-zinc-100">
+        <div className="mx-auto max-w-4xl space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
+            <div>
+              <BrandLogo size="sm" subtitle="Delivery Team" />
+              <div className="mt-1 text-xs text-zinc-400">
+                {admin.fullName} ({admin.email}) · Own Delivery Staff
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-2 rounded-xl border border-white/15 px-4 py-2 text-xs text-red-300 hover:bg-red-500/10"
+            >
+              <LogOut className="h-3.5 w-3.5" /> Logout
+            </button>
+          </div>
+          {emailStatusMsg && (
+            <div className="rounded-xl border border-[#C8FF00]/30 bg-[#C8FF00]/10 px-4 py-2.5 text-xs text-[#C8FF00]">
+              {emailStatusMsg}
+            </div>
+          )}
+          <h2 className="text-xl font-bold text-white">
+            Assigned Deliveries ({deliveryAssignments.length})
+          </h2>
+          <div className="space-y-3">
+            {deliveryAssignments.length === 0 ? (
+              <div className="rounded-2xl border border-white/10 bg-[#0e1017] p-8 text-center text-xs text-zinc-400">
+                No orders currently assigned to you.
+              </div>
+            ) : (
+              deliveryAssignments.map((a) => (
+                <div
+                  key={a.id}
+                  className="rounded-2xl border border-white/10 bg-[#0e1017] p-4 text-xs space-y-2"
+                >
+                  <div className="flex flex-wrap justify-between gap-2">
+                    <div>
+                      <span className="font-mono font-bold text-[#C8FF00]">
+                        {a.order.orderNumber}
+                      </span>{' '}
+                      · <strong>{a.order.user.fullName}</strong> ({a.order.deliveryPincode})
+                    </div>
+                    <span className="rounded-full bg-white/10 px-2.5 py-0.5 font-semibold text-white">
+                      {a.order.status}
+                    </span>
+                  </div>
+                  <div className="text-zinc-400">
+                    Payment: {a.order.paymentMethod} ({a.order.paymentStatus}) · Collect: ₹
+                    {a.codAmountToCollect}
+                  </div>
+                  {!['DELIVERED', 'CANCELLED', 'REFUNDED'].includes(a.order.status) && (
+                    <div className="flex flex-wrap gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleStaffDeliveryUpdate(a.orderId, 'OUT_FOR_DELIVERY')}
+                        className="rounded-lg border border-white/20 px-3 py-1.5 font-semibold text-zinc-200 hover:border-[#C8FF00]"
+                      >
+                        Mark Out for Delivery
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleStaffDeliveryUpdate(a.orderId, 'DELIVERED')}
+                        className="rounded-lg bg-[#C8FF00] px-3 py-1.5 font-bold text-black"
+                      >
+                        Mark Delivered
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleStaffDeliveryUpdate(a.orderId, 'DELIVERY_FAILED')}
+                        className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-1.5 font-semibold text-red-300"
+                      >
+                        Delivery Failed
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const navItems: Array<{ id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -198,7 +370,7 @@ export const AdminDashboardPage: React.FC = () => {
     { id: 'orders', label: 'Orders', icon: ShoppingCart },
     { id: 'delivery', label: 'PIN Rates', icon: Truck },
     { id: 'returns', label: 'Returns', icon: RotateCcw },
-    { id: 'notifications', label: 'WhatsApp', icon: MessageSquare },
+    { id: 'notifications', label: 'Email Logs', icon: Mail },
     { id: 'reports', label: 'Reports', icon: BarChart3 },
     { id: 'customers', label: 'Customers', icon: Users },
   ];
@@ -331,7 +503,11 @@ export const AdminDashboardPage: React.FC = () => {
           )}
 
           {tab === 'orders' && (
-            <AdminOrdersTab orders={orders} onRefresh={loadAll} />
+            <AdminOrdersTab
+              orders={orders}
+              deliveryStaff={deliveryStaff}
+              onRefresh={() => loadAll(admin.role)}
+            />
           )}
 
           {tab === 'returns' && (
@@ -447,30 +623,44 @@ export const AdminDashboardPage: React.FC = () => {
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-xl font-bold text-white">WhatsApp Cloud API &amp; Automatic Reminders</h2>
+                  <h2 className="text-xl font-bold text-white">Gmail API Notifications &amp; Delivery Reminders</h2>
                   <p className="text-xs text-zinc-400">
-                    Status:{' '}
-                    <span className={waConfigured ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
-                      {waConfigured
-                        ? 'Meta Cloud API Configured'
-                        : 'Awaiting WHATSAPP_ACCESS_TOKEN & WHATSAPP_PHONE_NUMBER_ID in .env'}
+                    Gmail Status:{' '}
+                    <span className={gmailConfigured ? 'font-semibold text-emerald-400' : 'font-semibold text-amber-400'}>
+                      {gmailConfigured
+                        ? `Configured (${gmailSenderEmail})`
+                        : 'Awaiting GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REFRESH_TOKEN & GMAIL_SENDER_EMAIL'}
                     </span>
+                    {' · '}Owner Email:{' '}
+                    <span className={ownerEmailConfigured ? 'text-emerald-300' : 'text-amber-300'}>
+                      {ownerEmailConfigured ? 'Configured' : 'Missing BUSINESS_OWNER_EMAIL'}
+                    </span>
+                    {legacyWaCount > 0 ? ` · Archived WhatsApp logs preserved (${legacyWaCount})` : ''}
                   </p>
                 </div>
-                <div className="inline-flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-300">
-                  <Clock className="h-3.5 w-3.5 shrink-0" />
-                  <span>
-                    Auto-Reminders Active (Every {waScheduler?.intervalMinutes ?? 15} min)
-                    {waScheduler?.lastRunAt
-                      ? ` · Last scan ${new Date(waScheduler.lastRunAt).toLocaleTimeString('en-IN')}`
-                      : ''}
-                  </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-300">
+                    <Clock className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      Auto-Reminders ({emailScheduler?.timezone || 'Asia/Kolkata'}, Every {emailScheduler?.intervalMinutes ?? 15} min)
+                      {emailScheduler?.lastRunAt
+                        ? ` · Last scan ${new Date(emailScheduler.lastRunAt).toLocaleTimeString('en-IN')}`
+                        : ''}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleRunRemindersNow()}
+                    className="rounded-xl bg-[#C8FF00] px-3.5 py-2 text-xs font-bold text-black uppercase hover:bg-[#d8ff4d]"
+                  >
+                    Run Reminders Now
+                  </button>
                 </div>
               </div>
 
-              {waStatusMsg && (
+              {emailStatusMsg && (
                 <div className="rounded-xl border border-[#C8FF00]/30 bg-[#C8FF00]/10 px-4 py-2.5 text-xs text-[#C8FF00]">
-                  {waStatusMsg}
+                  {emailStatusMsg}
                 </div>
               )}
 
@@ -478,52 +668,55 @@ export const AdminDashboardPage: React.FC = () => {
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-white/10 bg-black/40 text-zinc-400 uppercase">
                     <tr>
-                      <th className="px-4 py-3">Role / Phone</th>
-                      <th className="px-4 py-3">Event / Template</th>
+                      <th className="px-4 py-3">Role / Recipient</th>
+                      <th className="px-4 py-3">Type / Subject</th>
                       <th className="px-4 py-3">Status</th>
-                      <th className="px-4 py-3">Details / Error</th>
+                      <th className="px-4 py-3">Details / Gmail ID</th>
                       <th className="px-4 py-3 text-right">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/10">
-                    {waLogs.length === 0 ? (
+                    {emailLogs.length === 0 ? (
                       <tr>
                         <td colSpan={5} className="px-4 py-10 text-center text-zinc-400">
-                          No WhatsApp notification logs recorded yet.
+                          No email notification logs recorded yet.
                         </td>
                       </tr>
                     ) : (
-                      waLogs.map((l) => (
+                      emailLogs.map((l) => (
                         <tr key={l.id}>
                           <td className="px-4 py-3">
                             <div className="font-semibold text-white">{l.recipientRole}</div>
-                            <div className="font-mono text-[11px] text-zinc-400">{l.recipientPhone}</div>
+                            <div className="font-mono text-[11px] text-zinc-400">{l.recipientEmail}</div>
                           </td>
                           <td className="px-4 py-3">
-                            <div className="font-semibold text-zinc-200">{l.eventType}</div>
-                            <div className="font-mono text-[11px] text-zinc-500">{l.templateName}</div>
+                            <div className="font-semibold text-zinc-200">
+                              {l.notificationType}
+                              {l.hasAttachment ? ' (PDF)' : ''}
+                            </div>
+                            <div className="text-[11px] text-zinc-500">{l.subject}</div>
                           </td>
                           <td className="px-4 py-3">
                             <span
                               className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                                l.status === 'DELIVERED' || l.status === 'SENT'
+                                l.deliveryStatus === 'SENT'
                                   ? 'bg-emerald-500/20 text-emerald-300'
-                                  : l.status === 'FAILED'
+                                  : l.deliveryStatus === 'FAILED'
                                     ? 'bg-red-500/20 text-red-300'
                                     : 'bg-amber-500/20 text-amber-300'
                               }`}
                             >
-                              {l.status}
+                              {l.deliveryStatus} (×{l.attemptCount})
                             </span>
                           </td>
                           <td className="px-4 py-3 text-zinc-400">
-                            {l.errorMessage || l.providerMessageId || '—'}
+                            {l.errorDetails || l.gmailMessageId || '—'}
                           </td>
                           <td className="px-4 py-3 text-right">
-                            {(l.status === 'QUEUED' || l.status === 'FAILED') && (
+                            {(l.deliveryStatus === 'PENDING' || l.deliveryStatus === 'FAILED') && (
                               <button
                                 type="button"
-                                onClick={() => handleRetryLog(l.id)}
+                                onClick={() => void handleRetryLog(l.id)}
                                 className="rounded-lg border border-white/15 px-2.5 py-1 text-[11px] text-zinc-200 hover:border-[#C8FF00]"
                               >
                                 Retry

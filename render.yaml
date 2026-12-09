@@ -31,17 +31,21 @@ services:
         sync: false
       - key: RAZORPAY_WEBHOOK_SECRET
         sync: false
-      - key: WHATSAPP_ACCESS_TOKEN
+      - key: GOOGLE_CLIENT_ID
         sync: false
-      - key: WHATSAPP_PHONE_NUMBER_ID
+      - key: GOOGLE_CLIENT_SECRET
         sync: false
-      - key: WHATSAPP_BUSINESS_ACCOUNT_ID
+      - key: GOOGLE_CALLBACK_URL
         sync: false
-      - key: WHATSAPP_WEBHOOK_VERIFY_TOKEN
+      - key: GMAIL_CLIENT_ID
         sync: false
-      - key: WHATSAPP_APP_SECRET
+      - key: GMAIL_CLIENT_SECRET
         sync: false
-      - key: OWNER_WHATSAPP_NUMBER
+      - key: GMAIL_REFRESH_TOKEN
+        sync: false
+      - key: GMAIL_SENDER_EMAIL
+        sync: false
+      - key: BUSINESS_OWNER_EMAIL
         sync: false
       - key: BUSINESS_NAME
         value: Yuva360 Sports Club

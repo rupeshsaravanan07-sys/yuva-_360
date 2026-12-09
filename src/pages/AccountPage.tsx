@@ -44,7 +44,7 @@ interface OrderRecord {
 }
 
 export const AccountPage: React.FC = () => {
-  const { user, loading, refreshUser, logout } = useAuth();
+  const { user, loading, refreshUser, resendVerification, logout } = useAuth();
   const navigate = useNavigate();
 
   const [tab, setTab] = useState<'profile' | 'addresses' | 'orders'>('profile');
@@ -261,6 +261,43 @@ export const AccountPage: React.FC = () => {
                   <AlertTriangle className="h-4 w-4" /> {profileErr}
                 </p>
               )}
+
+              <div className="mt-4 flex flex-wrap gap-2 text-[11px]">
+                <span
+                  className={`rounded-full px-3 py-1 font-semibold ${
+                    user.emailVerified
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : 'bg-amber-500/15 text-amber-300'
+                  }`}
+                >
+                  {user.emailVerified ? 'Email Verified' : 'Email Unverified'}
+                </span>
+                {user.googleLinked && (
+                  <span className="rounded-full bg-[#C8FF00]/15 px-3 py-1 font-semibold text-[#C8FF00]">
+                    Google Sign-In Linked
+                  </span>
+                )}
+                {user.email && !user.emailVerified && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setProfileErr(null);
+                      setProfileMsg(null);
+                      try {
+                        const res = await resendVerification();
+                        setProfileMsg(res.message);
+                      } catch (err) {
+                        setProfileErr(
+                          err instanceof Error ? err.message : 'Unable to send verification email.',
+                        );
+                      }
+                    }}
+                    className="rounded-full border border-[#C8FF00]/40 px-3 py-1 font-semibold text-[#C8FF00] hover:bg-[#C8FF00]/10"
+                  >
+                    Send Verification Email
+                  </button>
+                )}
+              </div>
 
               <div className="mt-5 space-y-4">
                 <label className="block">

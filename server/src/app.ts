@@ -4,7 +4,12 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
-import { env, isRazorpayConfigured, isWhatsAppConfigured } from './config/env';
+import {
+  env,
+  isGmailConfigured,
+  isGoogleAuthConfigured,
+  isRazorpayConfigured,
+} from './config/env';
 import { prisma } from './lib/prisma';
 import { apiRateLimiter } from './middleware/rateLimit';
 import authRoutes from './routes/auth';
@@ -21,7 +26,7 @@ import adminProductRoutes from './routes/adminProducts';
 import adminOrderRoutes from './routes/adminOrders';
 import adminReturnRoutes from './routes/adminReturns';
 import returnRoutes from './routes/returns';
-import whatsappRoutes from './routes/whatsapp';
+import deliveryRoutes from './routes/delivery';
 
 export function createApp() {
   const app = express();
@@ -81,7 +86,8 @@ export function createApp() {
         environment: env.nodeEnv,
         integrations: {
           razorpayConfigured: isRazorpayConfigured(),
-          whatsappConfigured: isWhatsAppConfigured(),
+          googleAuthConfigured: isGoogleAuthConfigured(),
+          gmailConfigured: isGmailConfigured(),
         },
       });
     } catch (err) {
@@ -98,7 +104,7 @@ export function createApp() {
   app.use('/api/pincodes', pincodeRoutes);
   app.use('/api/checkout', checkoutRoutes);
   app.use('/api/returns', returnRoutes);
-  app.use('/api/whatsapp', whatsappRoutes);
+  app.use('/api/delivery', deliveryRoutes);
 
   // Admin routes (strictly protected via requireAdminAuth)
   app.use('/api/admin/auth', adminAuthRoutes);

@@ -34,7 +34,11 @@ router.post('/login', authRateLimiter, validateBody(adminLoginSchema), async (re
       },
     });
 
-    if (!admin || !admin.isActive || !['SUPER_ADMIN', 'ADMIN'].includes(admin.role)) {
+    if (
+      !admin ||
+      !admin.isActive ||
+      !['SUPER_ADMIN', 'ADMIN', 'DELIVERY_STAFF'].includes(admin.role)
+    ) {
       res.status(401).json({ error: 'Invalid administrator credentials.' });
       return;
     }
@@ -76,8 +80,12 @@ router.post('/logout', (_req, res) => {
 });
 
 // GET /api/admin/auth/me
-router.get('/me', requireAdminAuth(['SUPER_ADMIN', 'ADMIN']), (req, res) => {
-  res.json({ admin: req.admin });
-});
+router.get(
+  '/me',
+  requireAdminAuth(['SUPER_ADMIN', 'ADMIN', 'DELIVERY_STAFF']),
+  (req, res) => {
+    res.json({ admin: req.admin });
+  },
+);
 
 export default router;

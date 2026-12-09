@@ -12,9 +12,18 @@ export interface HydratedCartLine {
   lineTotal: number;
 }
 
+export interface UnavailableCartItem {
+  id: string;
+  productId: string;
+  variantId: string;
+  name: string;
+  quantity: number;
+}
+
 interface CartContextValue {
   items: CartItem[];
   lines: HydratedCartLine[];
+  unavailableItems: UnavailableCartItem[];
   totalCount: number;
   subtotal: number;
   isDrawerOpen: boolean;
@@ -23,6 +32,7 @@ interface CartContextValue {
   addItem: (productId: string, variantId?: string, qty?: number, openOnAdd?: boolean) => void;
   updateQuantity: (productId: string, variantId: string, qty: number) => void;
   removeItem: (productId: string, variantId: string) => void;
+  removeUnavailableItems: () => Promise<void>;
   clearCart: () => void;
   lastAddedLabel: string | null;
 }
@@ -48,6 +58,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return [];
   });
   const [serverLineIds, setServerLineIds] = useState<Record<string, string>>({});
+  const [unavailableItems, setUnavailableItems] = useState<UnavailableCartItem[]>([]);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [lastAddedLabel, setLastAddedLabel] = useState<string | null>(null);
 
@@ -67,6 +78,23 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         setItems(mapped);
         setServerLineIds(idMap);
+        setUnavailableItems(
+          data.cart.lines
+            .filter((line: { isAvailable?: boolean }) => line.isAvailable === false)
+            .map((line: {
+              id: string;
+              productId: string;
+              variantId: string | null;
+              name: string;
+              quantity: number;
+            }) => ({
+              id: line.id,
+              productId: line.productId,
+              variantId: line.variantId ?? '',
+              name: line.name,
+              quantity: line.quantity,
+            })),
+        );
       }
     } catch {
       // Keep local state if offline
@@ -78,6 +106,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       syncFromServer();
     } else {
       setServerLineIds({});
+      setUnavailableItems([]);
     }
   }, [user, syncFromServer]);
 
@@ -238,6 +267,24 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
   };
 
+  const removeUnavailableItems = async () => {
+    if (!user || unavailableItems.length === 0) return;
+
+    const responses = await Promise.all(
+      unavailableItems.map((item) =>
+        fetch(`/api/cart/items/${item.id}`, {
+          method: 'DELETE',
+          credentials: 'include',
+        }),
+      ),
+    );
+    if (responses.some((response) => !response.ok)) {
+      throw new Error('Unable to remove unavailable items from your cart. Please try again.');
+    }
+
+    await syncFromServer();
+  };
+
   const clearCart = () => {
     if (user) {
       fetch('/api/cart', { method: 'DELETE', credentials: 'include' }).catch(() => {});
@@ -250,6 +297,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       value={{
         items,
         lines,
+        unavailableItems,
         totalCount,
         subtotal,
         isDrawerOpen,
@@ -258,6 +306,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         addItem,
         updateQuantity,
         removeItem,
+        removeUnavailableItems,
         clearCart,
         lastAddedLabel,
       }}

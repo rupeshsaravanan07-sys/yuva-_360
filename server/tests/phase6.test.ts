@@ -1,26 +1,29 @@
-import crypto from 'crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import bcrypt from 'bcryptjs';
 import { createApp } from '../src/app';
 import { env } from '../src/config/env';
 import { prisma } from '../src/lib/prisma';
-import { runDeliveryReminders } from '../src/services/reminderService';
 import {
-  sendTemplateMessage,
-  setWhatsAppFetchImplementation,
-} from '../src/services/whatsappService';
+  resetGmailRuntimeState,
+  setGmailAccessTokenProvider,
+  setGmailFetchImplementation,
+} from '../src/services/gmailService';
+import { dispatchEmailNotification } from '../src/services/notificationService';
 import { seedBaseData } from '../../prisma/seed';
 
 const app = createApp();
 
-describe('Phase 6 — WhatsApp Cloud API, Webhooks, Honest Failure Logging & PDF Invoices', () => {
+describe('Phase 6 — Gmail API Notifications, Token Refresh, Retry, Delivery Team & PDF Invoices', () => {
   const adminEmail = `admin.p6.${Date.now()}@example.com`;
+  const staffEmail = `staff.p6.${Date.now()}@example.com`;
   const cust1Email = `cust1.p6.${Date.now()}@example.com`;
   const cust2Email = `cust2.p6.${Date.now()}@example.com`;
 
   let adminId = '';
   let adminToken = '';
+  let staffId = '';
+  let staffToken = '';
   let cust1Id = '';
   let cust1Token = '';
   let cust2Id = '';
@@ -30,11 +33,11 @@ describe('Phase 6 — WhatsApp Cloud API, Webhooks, Honest Failure Logging & PDF
   let variantId = '';
   let orderId = '';
 
-  const origWaToken = env.whatsappAccessToken;
-  const origWaPhoneId = env.whatsappPhoneNumberId;
-  const origWaVerify = env.whatsappWebhookVerifyToken;
-  const origWaSecret = env.whatsappAppSecret;
-  const origOwnerPhone = env.ownerWhatsappNumber;
+  const origGmailId = env.gmailClientId;
+  const origGmailSecret = env.gmailClientSecret;
+  const origGmailRefresh = env.gmailRefreshToken;
+  const origGmailSender = env.gmailSenderEmail;
+  const origOwnerEmail = env.businessOwnerEmail;
 
   beforeAll(async () => {
     process.env.NODE_ENV = 'test';
@@ -53,6 +56,25 @@ describe('Phase 6 — WhatsApp Cloud API, Webhooks, Honest Failure Logging & PDF
       .post('/api/admin/auth/login')
       .send({ email: adminEmail, password: 'AdminPass123!' });
     adminToken = aLogin.body.token;
+
+    const createStaff = await request(app)
+      .post('/api/admin/delivery-staff')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        fullName: 'Ravi Delivery Staff',
+        email: staffEmail,
+        phone: '9840777799',
+        password: 'StaffPass123!',
+      });
+    expect(createStaff.status).toBe(201);
+    staffId = createStaff.body.staff.id;
+
+    const sLogin = await request(app)
+      .post('/api/admin/auth/login')
+      .send({ email: staffEmail, password: 'StaffPass123!' });
+    expect(sLogin.status).toBe(200);
+    expect(sLogin.body.admin.role).toBe('DELIVERY_STAFF');
+    staffToken = sLogin.body.token;
 
     const r1 = await request(app).post('/api/auth/register').send({
       fullName: 'Phase6 Customer One',
@@ -97,7 +119,7 @@ describe('Phase 6 — WhatsApp Cloud API, Webhooks, Honest Failure Logging & PDF
         name: 'Phase6 Pro Carbon Racquet',
         brand: 'APEX',
         shortDescription: 'Tournament badminton racquet',
-        description: 'Carbon graphite frame for Phase 6 invoice & WhatsApp tests',
+        description: 'Carbon graphite frame for Phase 6 invoice & Gmail tests',
         price: 4500,
         originalPrice: 5200,
         variants: [{ label: '4U G5', sizeOrWeight: '82g', stock: 5, minStockAlert: 4 }],
@@ -107,107 +129,164 @@ describe('Phase 6 — WhatsApp Cloud API, Webhooks, Honest Failure Logging & PDF
   });
 
   afterEach(() => {
-    setWhatsAppFetchImplementation(undefined);
-    env.whatsappAccessToken = origWaToken;
-    env.whatsappPhoneNumberId = origWaPhoneId;
-    env.whatsappWebhookVerifyToken = origWaVerify;
-    env.whatsappAppSecret = origWaSecret;
-    env.ownerWhatsappNumber = origOwnerPhone;
+    resetGmailRuntimeState();
+    env.gmailClientId = origGmailId;
+    env.gmailClientSecret = origGmailSecret;
+    env.gmailRefreshToken = origGmailRefresh;
+    env.gmailSenderEmail = origGmailSender;
+    env.businessOwnerEmail = origOwnerEmail;
   });
 
   afterAll(async () => {
     if (orderId) {
-      await prisma.whatsappNotificationLog.deleteMany({ where: { orderId } }).catch(() => {});
+      await prisma.emailNotificationLog.deleteMany({ where: { orderId } }).catch(() => {});
       await prisma.order.delete({ where: { id: orderId } }).catch(() => {});
     }
     if (productId) await prisma.product.delete({ where: { id: productId } }).catch(() => {});
-    if (cust1Id) await prisma.user.delete({ where: { id: cust1Id } }).catch(() => {});
-    if (cust2Id) await prisma.user.delete({ where: { id: cust2Id } }).catch(() => {});
+    if (cust1Id) {
+      await prisma.emailNotificationLog.deleteMany({ where: { customerId: cust1Id } }).catch(() => {});
+      await prisma.user.delete({ where: { id: cust1Id } }).catch(() => {});
+    }
+    if (cust2Id) {
+      await prisma.emailNotificationLog.deleteMany({ where: { customerId: cust2Id } }).catch(() => {});
+      await prisma.user.delete({ where: { id: cust2Id } }).catch(() => {});
+    }
+    if (staffId) await prisma.adminUser.delete({ where: { id: staffId } }).catch(() => {});
     if (adminId) await prisma.adminUser.delete({ where: { id: adminId } }).catch(() => {});
     await prisma.$disconnect();
   });
 
-  it('verifies Meta WhatsApp Cloud API webhook challenge & rejects invalid verify tokens', async () => {
-    env.whatsappWebhookVerifyToken = 'test_verify_token_123';
-
-    const ok = await request(app).get(
-      '/api/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=test_verify_token_123&hub.challenge=CHALLENGE_999',
-    );
-    expect(ok.status).toBe(200);
-    expect(ok.text).toBe('CHALLENGE_999');
-
-    const bad = await request(app).get(
-      '/api/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=wrong_token&hub.challenge=CHALLENGE_999',
-    );
-    expect(bad.status).toBe(403);
-  });
-
-  it('logs unconfigured or failed WhatsApp calls honestly without ever marking them SENT', async () => {
-    // Case A: No credentials -> stays QUEUED (never SENT)
-    env.whatsappAccessToken = '';
-    env.whatsappPhoneNumberId = '';
-    const unconf = await sendTemplateMessage({
+  it('logs unconfigured, expired token refresh, revoked OAuth, retry, and duplicate email idempotency honestly', async () => {
+    // 1. Unconfigured Gmail stays PENDING (never falsely SENT)
+    env.gmailClientId = '';
+    env.gmailClientSecret = '';
+    env.gmailRefreshToken = '';
+    env.gmailSenderEmail = '';
+    const unconf = await dispatchEmailNotification({
+      recipientEmail: cust1Email,
       recipientRole: 'CUSTOMER',
-      recipientPhone: '9840777771',
-      eventType: 'TEST_UNCONFIGURED',
-      templateName: 'order_confirmation_customer',
-      placeholders: { customerName: 'Test Buyer', orderId: 'ORD-TEST-1' },
+      notificationType: 'TEST_UNCONFIGURED',
+      subject: 'Pending Test Email',
+      layout: {
+        title: 'Pending Test',
+        statusBadge: 'Pending',
+        recipientName: 'Customer',
+        intro: 'Testing unconfigured state.',
+      },
     });
-    expect(unconf.log.status).toBe('QUEUED');
-    expect(unconf.log.sentAt).toBeNull();
-    await prisma.whatsappNotificationLog.delete({ where: { id: unconf.log.id } });
+    expect(unconf.log.deliveryStatus).toBe('PENDING');
+    expect(unconf.log.gmailMessageId).toBeNull();
+    await prisma.emailNotificationLog.delete({ where: { id: unconf.log.id } });
 
-    // Case B: Credentials present, Meta API returns HTTP 400 -> must log FAILED (never SENT)
-    env.whatsappAccessToken = 'wa_test_token';
-    env.whatsappPhoneNumberId = '1234567890';
-    setWhatsAppFetchImplementation(async () =>
-      new Response(JSON.stringify({ error: { message: 'Template not approved' } }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      }),
-    );
+    // Configure Gmail credentials
+    env.gmailClientId = 'gmail-client-id-p6';
+    env.gmailClientSecret = 'gmail-client-secret-p6';
+    env.gmailRefreshToken = '1//mock-refresh-token-p6';
+    env.gmailSenderEmail = 'orders.yuva360@gmail.com';
+    env.businessOwnerEmail = 'owner.yuva360@gmail.com';
 
-    const apiFail = await sendTemplateMessage({
+    // 2. Revoked OAuth refresh token logs FAILED cleanly without exposing secret/token
+    setGmailAccessTokenProvider(async () => {
+      throw new Error('invalid_grant: Token has been expired or revoked. GOCSPX-secret-should-redact');
+    });
+    const revokedRes = await dispatchEmailNotification({
+      recipientEmail: cust1Email,
       recipientRole: 'CUSTOMER',
-      recipientPhone: '9840777771',
-      eventType: 'TEST_API_FAIL',
-      templateName: 'unapproved_template',
-      placeholders: { customerName: 'Test Buyer', orderId: 'ORD-TEST-2' },
+      notificationType: 'TEST_REVOKED',
+      subject: 'Revoked OAuth Test',
+      layout: {
+        title: 'Revoked Test',
+        statusBadge: 'Test',
+        recipientName: 'Customer',
+        intro: 'Testing revoked OAuth.',
+      },
     });
-    expect(apiFail.log.status).toBe('FAILED');
-    expect(apiFail.log.errorMessage).toContain('Template not approved');
-    expect(apiFail.log.sentAt).toBeNull();
+    expect(revokedRes.log.deliveryStatus).toBe('FAILED');
+    expect(revokedRes.log.errorDetails).toContain('revoked');
+    expect(revokedRes.log.errorDetails).not.toContain('GOCSPX-secret-should-redact');
 
-    // Admin retry endpoint on failed log after fixing Meta mock succeeds cleanly
-    setWhatsAppFetchImplementation(async () =>
-      new Response(JSON.stringify({ messages: [{ id: 'wamid.HBgMRETRY123' }] }), {
+    // 3. Admin retry after token restored & HTTP 401 triggers refresh retry -> succeeds as SENT
+    let tokenCalls = 0;
+    setGmailAccessTokenProvider(async (forceRefresh) => {
+      tokenCalls += 1;
+      return forceRefresh ? 'fresh_access_token_2' : 'stale_access_token_1';
+    });
+    let fetchCalls = 0;
+    setGmailFetchImplementation(async (_url, init) => {
+      fetchCalls += 1;
+      const auth = new Headers(init?.headers).get('Authorization');
+      if (auth === 'Bearer stale_access_token_1') {
+        return new Response(JSON.stringify({ error: { message: 'Invalid Credentials' } }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ id: 'gmail_msg_retry_ok' }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
-      }),
-    );
+      });
+    });
+
     const retryRes = await request(app)
-      .post(`/api/admin/whatsapp-logs/${apiFail.log.id}/retry`)
+      .post(`/api/admin/email-logs/${revokedRes.log.id}/retry`)
       .set('Authorization', `Bearer ${adminToken}`);
     expect(retryRes.status).toBe(200);
-    expect(retryRes.body.log.status).toBe('SENT');
-    expect(retryRes.body.log.providerMessageId).toBe('wamid.HBgMRETRY123');
+    expect(retryRes.body.log.deliveryStatus).toBe('SENT');
+    expect(retryRes.body.log.gmailMessageId).toBe('gmail_msg_retry_ok');
+    expect(tokenCalls).toBe(2);
+    expect(fetchCalls).toBe(2);
+    await prisma.emailNotificationLog.delete({ where: { id: revokedRes.log.id } });
 
-    await prisma.whatsappNotificationLog.delete({ where: { id: apiFail.log.id } });
+    // 4. Duplicate idempotencyKey sends once and skips replay cleanly
+    const dedupeKey = `TEST_DEDUPE_${Date.now()}`;
+    const first = await dispatchEmailNotification({
+      recipientEmail: cust1Email,
+      recipientRole: 'CUSTOMER',
+      notificationType: 'TEST_DEDUPE',
+      idempotencyKey: dedupeKey,
+      subject: 'Dedupe Test',
+      layout: {
+        title: 'Dedupe Test',
+        statusBadge: 'Test',
+        recipientName: 'Customer',
+        intro: 'Testing idempotency.',
+      },
+    });
+    const dup = await dispatchEmailNotification({
+      recipientEmail: cust1Email,
+      recipientRole: 'CUSTOMER',
+      notificationType: 'TEST_DEDUPE',
+      idempotencyKey: dedupeKey,
+      subject: 'Dedupe Test',
+      layout: {
+        title: 'Dedupe Test',
+        statusBadge: 'Test',
+        recipientName: 'Customer',
+        intro: 'Testing idempotency.',
+      },
+    });
+    expect(first.skippedDuplicate).toBe(false);
+    expect(dup.skippedDuplicate).toBe(true);
+    await prisma.emailNotificationLog.delete({ where: { id: first.log.id } });
   });
 
-  it('dispatches real Meta template calls on COD order, status transitions, webhook delivery receipts & generates valid PDF invoice', async () => {
-    const dispatchedCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
-    env.whatsappAccessToken = 'wa_live_test_token';
-    env.whatsappPhoneNumberId = '9988776655';
-    env.ownerWhatsappNumber = '9840000001';
-    env.whatsappAppSecret = 'app_secret_p6';
+  it('sends Gmail notifications with PDF invoice attachment, records status history, supports delivery staff updates, and serves PDF downloads', async () => {
+    const sentPayloads: Array<{ url: string; rawDecoded: string }> = [];
+    env.gmailClientId = 'gmail-client-id-live-test';
+    env.gmailClientSecret = 'gmail-client-secret-live-test';
+    env.gmailRefreshToken = '1//refresh-live-test';
+    env.gmailSenderEmail = 'orders.yuva360@gmail.com';
+    env.businessOwnerEmail = 'owner.yuva360@gmail.com';
 
     let msgCounter = 0;
-    setWhatsAppFetchImplementation(async (input, init) => {
+    setGmailAccessTokenProvider(async () => 'access_token_live_test');
+    setGmailFetchImplementation(async (input, init) => {
       msgCounter += 1;
-      const body = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
-      dispatchedCalls.push({ url: String(input), body });
-      return new Response(JSON.stringify({ messages: [{ id: `wamid.P6.${msgCounter}` }] }), {
+      const body = JSON.parse(String(init?.body || '{}')) as { raw: string };
+      const b64 = body.raw.replace(/-/g, '+').replace(/_/g, '/');
+      const rawDecoded = Buffer.from(b64, 'base64').toString('utf8');
+      sentPayloads.push({ url: String(input), rawDecoded });
+      return new Response(JSON.stringify({ id: `gmail_p6_${msgCounter}` }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
@@ -218,7 +297,7 @@ describe('Phase 6 — WhatsApp Cloud API, Webhooks, Honest Failure Logging & PDF
       .set('Authorization', `Bearer ${cust1Token}`)
       .send({ productId, variantId, quantity: 1 });
 
-    // Placing COD order triggers customer confirmation, owner new order alert, AND low-stock alert (stock 5 -> 4 available <= threshold 4)
+    // Placing COD order sends customer confirmation (with PDF attachment), owner COD order alert, and low-stock alert (5 -> 4 <= 4)
     const cod = await request(app)
       .post('/api/checkout/cod')
       .set('Authorization', `Bearer ${cust1Token}`)
@@ -226,71 +305,96 @@ describe('Phase 6 — WhatsApp Cloud API, Webhooks, Honest Failure Logging & PDF
     expect(cod.status).toBe(201);
     orderId = cod.body.order.id;
 
-    expect(dispatchedCalls.length).toBeGreaterThanOrEqual(2);
-    const logsAfterOrder = await prisma.whatsappNotificationLog.findMany({ where: { orderId } });
+    expect(sentPayloads.length).toBeGreaterThanOrEqual(3);
+    const logsAfterOrder = await prisma.emailNotificationLog.findMany({ where: { orderId } });
+    const custConfLog = logsAfterOrder.find(
+      (l) => l.notificationType === 'ORDER_CONFIRMATION' && l.recipientRole === 'CUSTOMER',
+    );
+    expect(custConfLog?.deliveryStatus).toBe('SENT');
+    expect(custConfLog?.hasAttachment).toBe(true);
+    expect(sentPayloads[0].rawDecoded).toContain('application/pdf');
     expect(
       logsAfterOrder.some(
-        (l) => l.eventType === 'ORDER_CONFIRMED' && l.recipientRole === 'CUSTOMER' && l.status === 'SENT',
-      ),
-    ).toBe(true);
-    expect(
-      logsAfterOrder.some(
-        (l) => l.eventType === 'NEW_ORDER_ALERT' && l.recipientRole === 'OWNER' && l.status === 'SENT',
-      ),
-    ).toBe(true);
-    expect(
-      logsAfterOrder.some(
-        (l) => l.eventType.startsWith('LOW_STOCK_') && l.recipientRole === 'OWNER' && l.status === 'SENT',
+        (l) => l.notificationType === 'COD_ORDER_OWNER' && l.recipientRole === 'OWNER' && l.deliveryStatus === 'SENT',
       ),
     ).toBe(true);
 
-    // Webhook callback updates SENT -> DELIVERED using X-Hub-Signature-256
-    const firstMsgId = logsAfterOrder.find((l) => l.providerMessageId)?.providerMessageId!;
-    const webhookBody = JSON.stringify({
-      entry: [
-        {
-          changes: [
-            {
-              value: {
-                statuses: [{ id: firstMsgId, status: 'delivered' }],
-              },
-            },
-          ],
-        },
-      ],
+    const lowStockLog = await prisma.emailNotificationLog.findFirst({
+      where: { notificationType: 'LOW_STOCK_ALERT_OWNER', deliveryStatus: 'SENT' },
+      orderBy: { createdAt: 'desc' },
     });
-    const sig = `sha256=${crypto
-      .createHmac('sha256', env.whatsappAppSecret)
-      .update(webhookBody)
-      .digest('hex')}`;
+    expect(lowStockLog).not.toBeNull();
+    if (lowStockLog) {
+      await prisma.emailNotificationLog.delete({ where: { id: lowStockLog.id } }).catch(() => {});
+    }
 
-    const whRes = await request(app)
-      .post('/api/whatsapp/webhook')
-      .set('Content-Type', 'application/json')
-      .set('x-hub-signature-256', sig)
-      .send(webhookBody);
-    expect(whRes.status).toBe(200);
+    // Admin advances status ORDER_PLACED -> CONFIRMED -> PROCESSING -> PACKED and assigns delivery staff
+    for (const next of ['CONFIRMED', 'PROCESSING', 'PACKED']) {
+      const stRes = await request(app)
+        .patch(`/api/admin/orders/${orderId}/status`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ status: next });
+      expect(stRes.status).toBe(200);
+    }
 
-    const updatedLog = await prisma.whatsappNotificationLog.findFirstOrThrow({
-      where: { providerMessageId: firstMsgId },
-    });
-    expect(updatedLog.status).toBe('DELIVERED');
-
-    // Admin transitions status -> dispatches WhatsApp processing alert
-    const procRes = await request(app)
-      .patch(`/api/admin/orders/${orderId}/status`)
+    const assignRes = await request(app)
+      .post(`/api/admin/orders/${orderId}/assign-delivery`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ status: 'PROCESSING' });
-    expect(procRes.status).toBe(200);
+      .send({ staffId });
+    expect(assignRes.status).toBe(200);
 
-    // Give fire-and-forget notification a tick to finish
-    await new Promise((r) => setTimeout(r, 50));
-    const procLog = await prisma.whatsappNotificationLog.findFirst({
-      where: { orderId, eventType: 'ORDER_PROCESSING' },
-    });
-    expect(procLog?.status).toBe('SENT');
+    // Delivery staff cannot access admin product creation (role isolation)
+    const staffDenied = await request(app)
+      .get('/api/admin/customers')
+      .set('Authorization', `Bearer ${staffToken}`);
+    expect(staffDenied.status).toBe(403);
 
-    // PDF Invoice Download — Owner customer gets real %PDF binary
+    // Delivery staff sees assigned order and marks OUT_FOR_DELIVERY -> DELIVERY_FAILED -> DELIVERED
+    const myDeliveries = await request(app)
+      .get('/api/delivery/assignments')
+      .set('Authorization', `Bearer ${staffToken}`);
+    expect(myDeliveries.status).toBe(200);
+    expect(myDeliveries.body.assignments.some((a: { orderId: string }) => a.orderId === orderId)).toBe(true);
+
+    const outRes = await request(app)
+      .patch(`/api/delivery/assignments/${orderId}/status`)
+      .set('Authorization', `Bearer ${staffToken}`)
+      .send({ status: 'OUT_FOR_DELIVERY' });
+    expect(outRes.status).toBe(200);
+
+    const failDelRes = await request(app)
+      .patch(`/api/delivery/assignments/${orderId}/status`)
+      .set('Authorization', `Bearer ${staffToken}`)
+      .send({ status: 'DELIVERY_FAILED', note: 'Customer gate locked' });
+    expect(failDelRes.status).toBe(200);
+
+    const deliveredRes = await request(app)
+      .patch(`/api/delivery/assignments/${orderId}/status`)
+      .set('Authorization', `Bearer ${staffToken}`)
+      .send({ status: 'DELIVERED', codCollected: true });
+    expect(deliveredRes.status).toBe(200);
+
+    // Wait briefly for fire-and-forget notification writes
+    await new Promise((r) => setTimeout(r, 100));
+
+    // Customer GET /api/orders/:id reflects exact DB status, timeline, and delivery assignment
+    const custOrderGet = await request(app)
+      .get(`/api/orders/${orderId}`)
+      .set('Authorization', `Bearer ${cust1Token}`);
+    expect(custOrderGet.status).toBe(200);
+    expect(custOrderGet.body.order.status).toBe('DELIVERED');
+    expect(custOrderGet.body.order.paymentStatus).toBe('PAID');
+    expect(custOrderGet.body.order.statusHistory.length).toBeGreaterThanOrEqual(5);
+
+    const deliveryLogs = await prisma.emailNotificationLog.findMany({ where: { orderId } });
+    expect(deliveryLogs.some((l) => l.notificationType === 'DELIVERY_ASSIGNED_OWNER')).toBe(true);
+    expect(deliveryLogs.some((l) => l.notificationType === 'ORDER_STATUS_OUT_FOR_DELIVERY')).toBe(true);
+    expect(deliveryLogs.some((l) => l.notificationType === 'ORDER_STATUS_DELIVERY_FAILED')).toBe(true);
+    expect(deliveryLogs.some((l) => l.notificationType === 'ORDER_STATUS_DELIVERED')).toBe(true);
+    expect(deliveryLogs.some((l) => l.notificationType === 'DELIVERY_FAILED_OWNER')).toBe(true);
+    expect(deliveryLogs.some((l) => l.notificationType === 'DELIVERED_OWNER')).toBe(true);
+
+    // PDF Invoice Download — Owner customer gets %PDF binary; unrelated customer gets 404
     const pdfCust = await request(app)
       .get(`/api/orders/${orderId}/invoice/pdf`)
       .set('Authorization', `Bearer ${cust1Token}`)
@@ -304,28 +408,22 @@ describe('Phase 6 — WhatsApp Cloud API, Webhooks, Honest Failure Logging & PDF
     expect(pdfCust.headers['content-type']).toContain('application/pdf');
     expect((pdfCust.body as Buffer).subarray(0, 5).toString('utf8')).toBe('%PDF-');
 
-    // Other customer cannot download someone else's invoice
     const pdfForbidden = await request(app)
       .get(`/api/orders/${orderId}/invoice/pdf`)
       .set('Authorization', `Bearer ${cust2Token}`);
     expect(pdfForbidden.status).toBe(404);
 
-    // Admin can download invoice PDF
-    const pdfAdmin = await request(app)
-      .get(`/api/admin/orders/${orderId}/invoice/pdf`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .buffer(true)
-      .parse((res, cb) => {
-        const chunks: Buffer[] = [];
-        res.on('data', (c: Buffer) => chunks.push(c));
-        res.on('end', () => cb(null, Buffer.concat(chunks)));
-      });
-    expect(pdfAdmin.status).toBe(200);
-    expect((pdfAdmin.body as Buffer).subarray(0, 5).toString('utf8')).toBe('%PDF-');
+    // Admin email logs endpoint returns records & configuration status
+    const adminLogsRes = await request(app)
+      .get('/api/admin/email-logs')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(adminLogsRes.status).toBe(200);
+    expect(adminLogsRes.body.gmailConfigured).toBe(true);
+    expect(adminLogsRes.body.logs.length).toBeGreaterThan(0);
 
-    // Reminder run also executes cleanly through Meta Cloud API without duplicates
-    const expected = new Date();
-    const rem = await runDeliveryReminders(new Date(expected.getTime() + 1000 * 60 * 60 * 24));
-    expect(rem).toBeDefined();
+    // Clean up any post-delivery stock alert created for this test inventory
+    await prisma.emailNotificationLog.deleteMany({
+      where: { notificationType: { in: ['LOW_STOCK_ALERT_OWNER', 'OUT_OF_STOCK_ALERT_OWNER'] } },
+    }).catch(() => {});
   });
 });

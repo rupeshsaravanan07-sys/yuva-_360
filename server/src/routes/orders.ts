@@ -3,12 +3,15 @@ import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { requireCustomerAuth } from '../middleware/auth';
 import { validateBody } from '../middleware/validate';
-import { releaseInventoryAtomic } from '../services/checkoutService';
+import {
+  recordOrderStatusHistory,
+  releaseInventoryAtomic,
+} from '../services/checkoutService';
 import {
   generateInvoicePdfBuffer,
   InvoiceNotAvailableError,
 } from '../services/invoiceService';
-import { notifyOrderStatusChange } from '../services/whatsappService';
+import { notifyOrderStatusChange } from '../services/notificationService';
 import { resolveRazorpayCancellation } from './checkout';
 
 const router = Router();
@@ -55,6 +58,17 @@ router.get('/orders/:id', async (req, res) => {
         },
       },
       invoice: true,
+      statusHistory: {
+        orderBy: { createdAt: 'asc' },
+      },
+      deliveryAssignment: {
+        select: {
+          status: true,
+          failedReason: true,
+          deliveredAt: true,
+          updatedAt: true,
+        },
+      },
       returnRequests: {
         include: { refund: true, exchange: true },
       },
@@ -197,6 +211,15 @@ router.post('/orders/:id/cancel', validateBody(cancelOrderSchema), async (req, r
         );
       }
 
+      await recordOrderStatusHistory(tx, {
+        orderId: order.id,
+        previousStatus: order.status,
+        newStatus: 'CANCELLED',
+        changedByRole: 'CUSTOMER',
+        changedByEmail: req.customer!.email,
+        note: reason,
+      });
+
       return tx.order.findUniqueOrThrow({
         where: { id: order.id },
         include: { items: true, payments: true, invoice: true },
@@ -212,8 +235,8 @@ router.post('/orders/:id/cancel', validateBody(cancelOrderSchema), async (req, r
     }
 
     res.json({ order: updated });
-    notifyOrderStatusChange(updated.id, 'CANCELLED').catch((err) => {
-      console.error('WhatsApp cancellation notification error:', err);
+    notifyOrderStatusChange(updated.id, 'CANCELLED', reason).catch((err) => {
+      console.error('Email cancellation notification error:', err);
     });
   } catch (err) {
     console.error('Cancel order error:', err);

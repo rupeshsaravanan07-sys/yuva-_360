@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { requireAdminAuth } from '../middleware/auth';
 import { validateBody } from '../middleware/validate';
+import { checkAndNotifyInventoryAlerts } from '../services/notificationService';
 
 const router = Router();
 router.use(requireAdminAuth(['SUPER_ADMIN', 'ADMIN']));
@@ -383,6 +384,14 @@ router.patch('/products/:id', validateBody(productSchema.partial()), async (req,
     });
 
     res.json({ product: updated });
+    const invIds = updated.variants
+      .map((v) => v.inventory?.id)
+      .filter((vid): vid is string => Boolean(vid));
+    if (invIds.length > 0) {
+      checkAndNotifyInventoryAlerts(invIds).catch((err) => {
+        console.error('Product inventory alert email error:', err);
+      });
+    }
   } catch (err) {
     console.error('Update product error:', err);
     res.status(500).json({ error: 'Failed to update product.' });

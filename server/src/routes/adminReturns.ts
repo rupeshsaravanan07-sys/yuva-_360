@@ -5,8 +5,13 @@ import { env, getRazorpayMode, isRazorpayConfigured } from '../config/env';
 import { prisma } from '../lib/prisma';
 import { requireAdminAuth } from '../middleware/auth';
 import { validateBody } from '../middleware/validate';
-import { CheckoutError, releaseInventoryAtomic, reserveInventoryAtomic } from '../services/checkoutService';
-import { notifyReturnOrRefundOrExchange } from '../services/whatsappService';
+import {
+  CheckoutError,
+  recordOrderStatusHistory,
+  releaseInventoryAtomic,
+  reserveInventoryAtomic,
+} from '../services/checkoutService';
+import { notifyReturnOrRefundOrExchange } from '../services/notificationService';
 import { getOrCreateReturnPolicy } from './returns';
 
 const router = Router();
@@ -174,7 +179,7 @@ router.patch('/returns/:id/decision', validateBody(decisionSchema), async (req, 
         ret.orderId,
         'RETURN_REJECTED',
         `${ret.orderItem.productName} rejected: ${rejectionReason}`,
-      ).catch((err) => console.error('WhatsApp return reject alert error:', err));
+      ).catch((err) => console.error('Email return reject alert error:', err));
 
       res.json({ returnRequest: rejected });
       return;
@@ -274,6 +279,14 @@ router.patch('/returns/:id/decision', validateBody(decisionSchema), async (req, 
               where: { id: ret.orderId },
               data: { status: isConfirmedProcessed ? 'REFUNDED' : 'REFUND_INITIATED' },
             });
+            await recordOrderStatusHistory(tx, {
+              orderId: ret.orderId,
+              previousStatus: ret.order.status,
+              newStatus: isConfirmedProcessed ? 'REFUNDED' : 'REFUND_INITIATED',
+              changedByRole: 'ADMIN',
+              changedByEmail: req.admin!.email,
+              note: `Razorpay refund ${rzpResult.id} (INR ${computedAmount})`,
+            });
 
             return tx.returnRequest.update({
               where: { id: ret.id },
@@ -284,9 +297,9 @@ router.patch('/returns/:id/decision', validateBody(decisionSchema), async (req, 
 
           notifyReturnOrRefundOrExchange(
             ret.orderId,
-            'REFUND_UPDATE',
+            isConfirmedProcessed ? 'REFUND_COMPLETED' : 'REFUND_UPDATE',
             `Refund INR ${computedAmount} (${isConfirmedProcessed ? 'COMPLETED' : 'INITIATED'})`,
-          ).catch((err) => console.error('WhatsApp refund alert error:', err));
+          ).catch((err) => console.error('Email refund alert error:', err));
 
           res.json({ returnRequest: approved });
           return;
@@ -330,6 +343,14 @@ router.patch('/returns/:id/decision', validateBody(decisionSchema), async (req, 
           where: { id: ret.orderId },
           data: { status: 'REFUND_INITIATED' },
         });
+        await recordOrderStatusHistory(tx, {
+          orderId: ret.orderId,
+          previousStatus: ret.order.status,
+          newStatus: 'REFUND_INITIATED',
+          changedByRole: 'ADMIN',
+          changedByEmail: req.admin!.email,
+          note: `COD Refund INR ${computedAmount} approved`,
+        });
 
         return tx.returnRequest.update({
           where: { id: ret.id },
@@ -342,7 +363,7 @@ router.patch('/returns/:id/decision', validateBody(decisionSchema), async (req, 
         ret.orderId,
         'REFUND_UPDATE',
         `COD Refund INR ${computedAmount} approved (awaiting payout settlement)`,
-      ).catch((err) => console.error('WhatsApp COD refund alert error:', err));
+      ).catch((err) => console.error('Email COD refund alert error:', err));
 
       res.json({ returnRequest: codApproved });
       return;
@@ -378,6 +399,14 @@ router.patch('/returns/:id/decision', validateBody(decisionSchema), async (req, 
         where: { id: ret.orderId },
         data: { status: 'EXCHANGE_PROCESSING' },
       });
+      await recordOrderStatusHistory(tx, {
+        orderId: ret.orderId,
+        previousStatus: ret.order.status,
+        newStatus: 'EXCHANGE_PROCESSING',
+        changedByRole: 'ADMIN',
+        changedByEmail: req.admin!.email,
+        note: `Exchange approved for ${ret.exchange!.replacementProduct.name} x${ret.exchange!.quantity}`,
+      });
 
       return tx.returnRequest.update({
         where: { id: ret.id },
@@ -390,7 +419,7 @@ router.patch('/returns/:id/decision', validateBody(decisionSchema), async (req, 
       ret.orderId,
       'EXCHANGE_UPDATE',
       `Exchange approved for ${ret.exchange.replacementProduct.name} x${ret.exchange.quantity}`,
-    ).catch((err) => console.error('WhatsApp exchange alert error:', err));
+    ).catch((err) => console.error('Email exchange alert error:', err));
 
     res.json({ returnRequest: approvedExchange });
   } catch (err) {
@@ -444,6 +473,14 @@ router.post('/refunds/:refundId/settle', validateBody(settleRefundSchema), async
       where: { id: refund.orderId },
       data: { status: 'REFUNDED' },
     });
+    await recordOrderStatusHistory(tx, {
+      orderId: refund.orderId,
+      previousStatus: 'REFUND_INITIATED',
+      newStatus: 'REFUNDED',
+      changedByRole: 'ADMIN',
+      changedByEmail: req.admin!.email,
+      note: `Refund INR ${refund.amount} settled & completed`,
+    });
 
     await tx.returnRequest.update({
       where: { id: refund.returnRequestId },
@@ -455,9 +492,9 @@ router.post('/refunds/:refundId/settle', validateBody(settleRefundSchema), async
 
   notifyReturnOrRefundOrExchange(
     refund.orderId,
-    'REFUND_UPDATE',
+    'REFUND_COMPLETED',
     `Refund INR ${refund.amount} settled & completed`,
-  ).catch((err) => console.error('WhatsApp refund settle alert error:', err));
+  ).catch((err) => console.error('Email refund settle alert error:', err));
 
   res.json({ refund: settled });
 });
@@ -525,7 +562,7 @@ router.patch(
       ex.returnRequest.orderId,
       'EXCHANGE_UPDATE',
       `Exchange ${ex.replacementProduct.name}: ${status}`,
-    ).catch((err) => console.error('WhatsApp exchange status error:', err));
+    ).catch((err) => console.error('Email exchange status error:', err));
 
     res.json({ exchange: updated });
   },

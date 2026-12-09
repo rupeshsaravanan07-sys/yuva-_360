@@ -74,7 +74,7 @@ function createIdempotencyKey() {
 
 export const CheckoutPage: React.FC = () => {
   const { user, loading: authLoading } = useAuth();
-  const { lines: cartLines, clearCart } = useCart();
+  const { lines: cartLines, unavailableItems, clearCart, removeUnavailableItems } = useCart();
   const navigate = useNavigate();
 
   const [addresses, setAddresses] = useState<AddressRecord[]>([]);
@@ -103,6 +103,7 @@ export const CheckoutPage: React.FC = () => {
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [cartCleanupError, setCartCleanupError] = useState<string | null>(null);
   const [paymentNotice, setPaymentNotice] = useState<string | null>(null);
   const [pendingRazorpayOrder, setPendingRazorpayOrder] =
     useState<PendingRazorpaySession | null>(null);
@@ -175,7 +176,7 @@ export const CheckoutPage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [user, selectedAddressId, cartLines.length, razorpayConfigured]);
+  }, [user, selectedAddressId, cartLines.length, unavailableItems.length, razorpayConfigured]);
 
   useEffect(() => {
     setPendingRazorpayOrder(null);
@@ -547,8 +548,35 @@ export const CheckoutPage: React.FC = () => {
               {quoteError && (
                 <div className="mt-4 flex items-start gap-2.5 rounded-2xl border border-red-500/30 bg-red-500/10 p-3.5 text-xs text-red-200">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
-                  <span>{quoteError}</span>
+                  <div className="flex-1">
+                    <p>{quoteError}</p>
+                    {unavailableItems.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setCartCleanupError(null);
+                          try {
+                            await removeUnavailableItems();
+                          } catch (err) {
+                            setCartCleanupError(
+                              err instanceof Error
+                                ? err.message
+                                : 'Unable to remove unavailable items from your cart.',
+                            );
+                          }
+                        }}
+                        className="mt-2 font-semibold underline underline-offset-2 hover:text-white"
+                      >
+                        Remove unavailable item{unavailableItems.length === 1 ? '' : 's'} from cart
+                      </button>
+                    )}
+                  </div>
                 </div>
+              )}
+              {cartCleanupError && (
+                <p className="mt-3 text-xs text-red-300" role="alert">
+                  {cartCleanupError}
+                </p>
               )}
 
               {quote ? (

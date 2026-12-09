@@ -7,7 +7,8 @@ import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { requireCustomerAuth } from '../middleware/auth';
 import { validateBody } from '../middleware/validate';
-import { notifyReturnOrRefundOrExchange } from '../services/whatsappService';
+import { recordOrderStatusHistory } from '../services/checkoutService';
+import { notifyReturnOrRefundOrExchange } from '../services/notificationService';
 
 const router = Router();
 
@@ -236,6 +237,14 @@ router.post('/', requireCustomerAuth, validateBody(createReturnSchema), async (r
           where: { id: order.id },
           data: { status: 'RETURN_REQUESTED' },
         });
+        await recordOrderStatusHistory(tx, {
+          orderId: order.id,
+          previousStatus: order.status,
+          newStatus: 'RETURN_REQUESTED',
+          changedByRole: 'CUSTOMER',
+          changedByEmail: req.customer!.email,
+          note: `Return/Exchange requested: ${item.productName} x${data.quantity}`,
+        });
       }
 
       return tx.returnRequest.findUniqueOrThrow({
@@ -257,7 +266,7 @@ router.post('/', requireCustomerAuth, validateBody(createReturnSchema), async (r
       order.id,
       'RETURN_SUBMITTED',
       `${item.productName} x${data.quantity} (${data.requestType})`,
-    ).catch((err) => console.error('WhatsApp return submit alert error:', err));
+    ).catch((err) => console.error('Email return submit alert error:', err));
 
     res.status(201).json({ returnRequest: created });
   } catch (err) {

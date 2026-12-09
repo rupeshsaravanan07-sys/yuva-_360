@@ -90,6 +90,20 @@ interface OrderDetail {
     issuedAt: string;
   } | null;
   payments?: RazorpayOrderPaymentSummary[];
+  statusHistory?: Array<{
+    id: string;
+    previousStatus: string | null;
+    newStatus: string;
+    changedByRole: string;
+    note: string | null;
+    createdAt: string;
+  }>;
+  deliveryAssignment?: {
+    status: string;
+    failedReason: string | null;
+    deliveredAt: string | null;
+    updatedAt: string;
+  } | null;
   returnRequests?: ReturnRequestDetail[];
 }
 
@@ -582,8 +596,45 @@ export const OrderConfirmationPage: React.FC = () => {
               <p className="mt-1 text-zinc-400">
                 Dispatched via Yuva360 Sports Club Tamil Nadu delivery. Status: <strong className="text-zinc-200">{order.status}</strong>
               </p>
+              {order.deliveryAssignment && (
+                <p className="mt-1 text-[11px] text-zinc-400">
+                  Delivery team status:{' '}
+                  <strong className="text-[#C8FF00]">
+                    {order.deliveryAssignment.status.replace(/_/g, ' ')}
+                  </strong>
+                  {order.deliveryAssignment.failedReason
+                    ? ` — ${order.deliveryAssignment.failedReason}`
+                    : ''}
+                </p>
+              )}
             </div>
           </div>
+
+          {order.statusHistory && order.statusHistory.length > 0 && (
+            <div className="mt-6 rounded-2xl border border-white/10 bg-black/40 p-5 text-xs">
+              <div className="font-semibold text-white uppercase">Order &amp; Delivery Timeline</div>
+              <ol className="mt-3 space-y-2.5">
+                {order.statusHistory.map((step) => (
+                  <li
+                    key={step.id}
+                    className="flex flex-wrap items-start justify-between gap-2 border-l-2 border-[#C8FF00]/50 pl-3"
+                  >
+                    <div>
+                      <span className="font-bold text-white">
+                        {step.newStatus.replace(/_/g, ' ')}
+                      </span>
+                      {step.note && (
+                        <span className="ml-2 text-zinc-400">— {step.note}</span>
+                      )}
+                    </div>
+                    <span className="font-mono text-[11px] text-zinc-500">
+                      {new Date(step.createdAt).toLocaleString('en-IN')}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
 
           <div className="mt-8">
             <h2 className="flex items-center gap-2 font-display text-2xl font-bold text-white uppercase">

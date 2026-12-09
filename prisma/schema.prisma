@@ -13,26 +13,32 @@ datasource db {
 
 // 1. Users (Customers)
 model User {
-  id                     String    @id @default(cuid())
-  email                  String?   @unique
-  phone                  String?   @unique
-  fullName               String
-  passwordHash           String?
-  tokenVersion           Int       @default(0)
-  resetTokenHash         String?
-  resetTokenExpiresAt    DateTime?
-  isActive               Boolean   @default(true)
-  createdAt              DateTime  @default(now())
-  updatedAt              DateTime  @updatedAt
+  id                        String    @id @default(cuid())
+  email                     String?   @unique
+  phone                     String?   @unique
+  googleId                  String?   @unique
+  fullName                  String
+  passwordHash              String?
+  tokenVersion              Int       @default(0)
+  emailVerifiedAt           DateTime?
+  emailVerifyTokenHash      String?
+  emailVerifyTokenExpiresAt DateTime?
+  resetTokenHash            String?
+  resetTokenExpiresAt       DateTime?
+  isActive                  Boolean   @default(true)
+  createdAt                 DateTime  @default(now())
+  updatedAt                 DateTime  @updatedAt
 
-  addresses              CustomerAddress[]
-  cart                   Cart?
-  orders                 Order[]
-  returnRequests         ReturnRequest[]
-  reviews                ProductReview[]
+  addresses                 CustomerAddress[]
+  cart                      Cart?
+  orders                    Order[]
+  returnRequests            ReturnRequest[]
+  reviews                   ProductReview[]
+  emailNotificationLogs     EmailNotificationLog[]
 
   @@index([email])
   @@index([phone])
+  @@index([googleId])
 }
 
 // 1b. Phone OTP verification challenges
@@ -250,6 +256,8 @@ model Order {
   whatsappLogs        WhatsappNotificationLog[]
   stockMovements      StockMovementHistory[]
   razorpayWebhookEvents RazorpayWebhookEvent[]
+  statusHistory       OrderStatusHistory[]
+  emailNotificationLogs EmailNotificationLog[]
 
   @@index([userId, createdAt])
   @@index([orderNumber])
@@ -457,6 +465,50 @@ model WhatsappNotificationLog {
 
   @@index([orderId, eventType])
   @@index([status])
+}
+
+// 19b. Order status history
+model OrderStatusHistory {
+  id             String   @id @default(cuid())
+  orderId        String
+  previousStatus String?
+  newStatus      String
+  changedByRole  String   @default("SYSTEM") // CUSTOMER, ADMIN, DELIVERY_STAFF, SYSTEM
+  changedByEmail String?
+  note           String?
+  createdAt      DateTime @default(now())
+
+  order          Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId, createdAt])
+}
+
+// 19c. Email notification logs (Gmail API audit & retry trail)
+model EmailNotificationLog {
+  id               String    @id @default(cuid())
+  customerId       String?
+  orderId          String?
+  recipientEmail   String
+  recipientRole    String    // CUSTOMER, OWNER
+  notificationType String
+  idempotencyKey   String?   @unique
+  subject          String
+  deliveryStatus   String    @default("PENDING") // PENDING, PROCESSING, SENT, FAILED
+  gmailMessageId   String?
+  attemptCount     Int       @default(0)
+  lastAttemptAt    DateTime?
+  errorDetails     String?
+  hasAttachment    Boolean   @default(false)
+  payloadJson      String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  customer         User?     @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  order            Order?    @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  @@index([orderId, notificationType])
+  @@index([deliveryStatus, createdAt])
+  @@index([customerId])
 }
 
 // 20. Admin users (Super Admins, Store Admins, and Own Delivery Team Staff)
