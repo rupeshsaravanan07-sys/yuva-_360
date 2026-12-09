@@ -169,6 +169,7 @@ type TrackedRazorpayPayment = {
   id: string;
   orderId: string;
   razorpayOrderId: string | null;
+  razorpayPaymentId?: string | null;
   razorpayMode: string;
   status: string;
   amount: number;
@@ -184,7 +185,7 @@ type TrackedRazorpayPayment = {
 type PaymentReconciliationResult =
   | { status: 'paid'; order: { id: string }; alreadyProcessed: boolean }
   | { status: 'failed'; message: string }
-  | { status: 'pending'; message: string; providerStatus: string };
+  | { status: 'pending'; message: string; providerStatus: string; reasonCode?: string };
 
 function validateProviderPayment(
   payment: RazorpayPaymentSnapshot,
@@ -291,6 +292,17 @@ async function reconcileRazorpayPayment(params: {
   }
   validateProviderPayment(providerPayment, payment, paymentId);
 
+  const nonRecoverableFinalizationCodes = new Set([
+    'PAYMENT_NOT_FOUND',
+    'RAZORPAY_MODE_MISMATCH',
+    'ORDER_CANCELLED',
+    'PAYMENT_NOT_RECOVERABLE',
+    'PAYMENT_ALREADY_CAPTURED',
+    'PAYMENT_ALREADY_FINALIZED',
+    'AMOUNT_MISMATCH',
+    'CURRENCY_MISMATCH',
+  ]);
+
   const finalizeCapturedPayment = async (captured: RazorpayPaymentSnapshot) => {
     validateProviderPayment(captured, payment, paymentId);
     if (captured.status !== 'captured') {
@@ -298,6 +310,31 @@ async function reconcileRazorpayPayment(params: {
         'Razorpay has not confirmed that this payment was captured.',
         409,
         'RAZORPAY_CAPTURE_NOT_CONFIRMED',
+      );
+    }
+    if (
+      payment.status === 'CAPTURED' &&
+      payment.razorpayPaymentId &&
+      payment.razorpayPaymentId !== paymentId
+    ) {
+      throw new CheckoutError(
+        'Another payment has already been captured for this order.',
+        409,
+        'PAYMENT_ALREADY_CAPTURED',
+      );
+    }
+    if (payment.order.status === 'CANCELLED') {
+      throw new CheckoutError(
+        'Cancelled orders cannot be finalized.',
+        409,
+        'ORDER_CANCELLED',
+      );
+    }
+    if (['FAILED', 'CANCELLED'].includes(payment.status)) {
+      throw new CheckoutError(
+        'This payment attempt is no longer active and cannot be finalized.',
+        409,
+        'PAYMENT_NOT_RECOVERABLE',
       );
     }
     let result: Awaited<ReturnType<typeof finalizeRazorpayPayment>>;
@@ -312,23 +349,50 @@ async function reconcileRazorpayPayment(params: {
         paidCurrency: captured.currency,
       });
     } catch (error) {
+      if (error instanceof CheckoutError && nonRecoverableFinalizationCodes.has(error.code)) {
+        throw error;
+      }
+      const errorCode =
+        error instanceof CheckoutError
+          ? error.code
+          : error && typeof error === 'object' && 'code' in error
+            ? String((error as { code?: unknown }).code || 'UNKNOWN')
+            : 'UNKNOWN';
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      console.error('[Razorpay] Order finalization failed after confirmed capture:', {
+        orderId: payment.orderId,
+        orderNumber: payment.order.orderNumber,
+        paymentRecordId: payment.id,
+        razorpayPaymentId: paymentId,
+        errorCode,
+        errorMessage,
+      });
+
+      const isInsufficientStock =
+        error instanceof CheckoutError && error.code === 'INSUFFICIENT_STOCK';
       await prisma.payment.updateMany({
         where: {
           id: payment.id,
           razorpayMode: mode,
+          status: { in: ['INITIATED', 'AUTHORIZED', 'CAPTURE_PENDING', 'CANCEL_PENDING', 'CAPTURED'] },
+          OR: [{ razorpayPaymentId: null }, { razorpayPaymentId: paymentId }],
+          order: { status: { not: 'CANCELLED' } },
         },
         data: {
           status: 'CAPTURED',
           razorpayPaymentId: paymentId,
-          failureReason: 'Razorpay confirmed capture; order finalization requires reconciliation.',
+          failureReason: isInsufficientStock
+            ? 'Razorpay confirmed capture, but stock is currently insufficient; replenish stock and reconcile.'
+            : 'Razorpay confirmed capture; order finalization requires reconciliation.',
         },
       });
-      if (error instanceof CheckoutError && error.code === 'INSUFFICIENT_STOCK') {
+      if (isInsufficientStock) {
         return {
           status: 'pending' as const,
           message:
-            'Razorpay captured this payment, but stock is currently unavailable. The captured payment is recorded and requires order reconciliation.',
+            'Razorpay captured this payment, but stock is currently unavailable. The captured payment is recorded and requires admin stock reconciliation.',
           providerStatus: 'captured',
+          reasonCode: 'INSUFFICIENT_STOCK',
         };
       }
       return {
@@ -336,6 +400,7 @@ async function reconcileRazorpayPayment(params: {
         message:
           'Razorpay captured this payment. Order finalization is pending reconciliation; do not retry payment.',
         providerStatus: 'captured',
+        reasonCode: errorCode,
       };
     }
     return {
@@ -523,6 +588,7 @@ export async function reconcileRazorpayOrderForAdmin(orderId: string): Promise<{
   message: string;
   orderId: string;
   paymentId?: string;
+  reasonCode?: string;
 }> {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
@@ -628,7 +694,13 @@ export async function reconcileRazorpayOrderForAdmin(orderId: string): Promise<{
     payment.status === 'CAPTURE_PENDING' && result.providerStatus === 'authorized'
       ? 'Razorpay reports authorized while a previous capture request remains unresolved. No retry was issued and reserved stock was retained. Escalate for provider confirmation, then reconcile again.'
       : result.message;
-  return { outcome, message, orderId: order.id, paymentId };
+  return {
+    outcome,
+    message,
+    orderId: order.id,
+    paymentId,
+    ...(result.reasonCode ? { reasonCode: result.reasonCode } : {}),
+  };
 }
 
 export async function resolveRazorpayCancellation(
@@ -948,10 +1020,18 @@ router.post(
           }
           const activePay = existing.payments.find(
             (p) =>
-              ['INITIATED', 'AUTHORIZED', 'CAPTURE_PENDING'].includes(p.status) &&
+              ['INITIATED', 'AUTHORIZED', 'CAPTURE_PENDING', 'CAPTURED'].includes(p.status) &&
               p.razorpayOrderId &&
               p.razorpayMode === razorpayMode,
           );
+          if (activePay && activePay.status === 'CAPTURED') {
+            res.status(409).json({
+              error: 'Payment has already been captured for this order. Check payment status to confirm order finalization.',
+              code: 'PAYMENT_ALREADY_CAPTURED',
+              orderId: existing.id,
+            });
+            return;
+          }
           if (activePay && activePay.status !== 'INITIATED') {
             res.status(409).json({
               error: 'Payment authorization or capture is still being confirmed. Please wait before retrying.',
@@ -1106,6 +1186,14 @@ router.post(
         res.status(409).json({
           error: 'Cancelled orders cannot be retried.',
           code: 'ORDER_CANCELLED',
+        });
+        return;
+      }
+      if (order.payments.some((p) => p.status === 'CAPTURED')) {
+        res.status(409).json({
+          error:
+            'Payment has already been captured for this order. Check payment status to confirm order finalization instead of retrying.',
+          code: 'PAYMENT_ALREADY_CAPTURED',
         });
         return;
       }
@@ -1274,7 +1362,11 @@ router.post(
       } else if (result.status === 'failed') {
         res.status(402).json({ paymentStatus: 'FAILED', error: result.message });
       } else {
-        res.status(202).json({ paymentStatus: 'PENDING', message: result.message });
+        res.status(202).json({
+          paymentStatus: 'PENDING',
+          message: result.message,
+          ...(result.reasonCode ? { reasonCode: result.reasonCode } : {}),
+        });
       }
     } catch (err) {
       handleCheckoutError(err, res);
@@ -1320,8 +1412,8 @@ router.post(
         return;
       }
 
-      // Never downgrade an already paid order or captured payment
-      if (order.paymentStatus === 'PAID' || matchingPayment.status === 'CAPTURED') {
+      // Only return alreadyProcessed early when the Order itself is already finalized as PAID
+      if (order.paymentStatus === 'PAID') {
         if (matchingPayment.razorpayPaymentId === razorpayPaymentId) {
           res.json({ order, alreadyProcessed: true });
           return;
@@ -1329,6 +1421,18 @@ router.post(
         res.status(409).json({
           error: 'Order payment has already been captured.',
           code: 'ORDER_ALREADY_PAID',
+        });
+        return;
+      }
+
+      if (
+        matchingPayment.status === 'CAPTURED' &&
+        matchingPayment.razorpayPaymentId &&
+        matchingPayment.razorpayPaymentId !== razorpayPaymentId
+      ) {
+        res.status(409).json({
+          error: 'Another payment has already been captured for this order.',
+          code: 'PAYMENT_ALREADY_CAPTURED',
         });
         return;
       }
@@ -1373,7 +1477,11 @@ router.post(
       } else if (result.status === 'failed') {
         res.status(402).json({ error: result.message, paymentStatus: 'FAILED' });
       } else {
-        res.status(202).json({ message: result.message, paymentStatus: 'PENDING' });
+        res.status(202).json({
+          message: result.message,
+          paymentStatus: 'PENDING',
+          ...(result.reasonCode ? { reasonCode: result.reasonCode } : {}),
+        });
       }
     } catch (err) {
       handleCheckoutError(err, res);

@@ -410,159 +410,229 @@ export async function finalizeRazorpayPayment(params: {
   paidAmountPaise?: number;
   paidCurrency?: string;
 }) {
-  const txResult = await prisma.$transaction(async (tx) => {
-    const payment = await tx.payment.findUnique({
-      where: { razorpayOrderId: params.razorpayOrderId },
-      include: {
-        order: {
-          include: {
-            items: true,
-            payments: true,
-            invoice: true,
-            user: { select: { phone: true, fullName: true } },
+  const txResult = await prisma.$transaction(
+    async (tx) => {
+      const payment = await tx.payment.findUnique({
+        where: { razorpayOrderId: params.razorpayOrderId },
+        include: {
+          order: {
+            include: {
+              items: true,
+              payments: true,
+              invoice: true,
+              user: { select: { phone: true, fullName: true } },
+            },
           },
         },
-      },
-    });
-
-    if (!payment) {
-      throw new CheckoutError('Razorpay payment record not found.', 404, 'PAYMENT_NOT_FOUND');
-    }
-
-    if (payment.razorpayMode !== params.expectedMode) {
-      throw new CheckoutError(
-        'Payment was created in a different Razorpay mode.',
-        409,
-        'RAZORPAY_MODE_MISMATCH',
-      );
-    }
-
-    if (params.webhookEventId) {
-      const eventClaim = await tx.razorpayWebhookEvent.createMany({
-        data: [
-          {
-            id: params.webhookEventId,
-            eventType: params.webhookEventType || 'payment.captured',
-            orderId: payment.orderId,
-          },
-        ],
-        skipDuplicates: true,
       });
-      if (eventClaim.count === 0) {
-        return { order: payment.order, alreadyProcessed: true };
-      }
-    }
 
-    if (payment.order.paymentStatus === 'PAID') {
+      if (!payment) {
+        throw new CheckoutError('Razorpay payment record not found.', 404, 'PAYMENT_NOT_FOUND');
+      }
+
+      if (payment.razorpayMode !== params.expectedMode) {
+        throw new CheckoutError(
+          'Payment was created in a different Razorpay mode.',
+          409,
+          'RAZORPAY_MODE_MISMATCH',
+        );
+      }
+
       if (
-        payment.status !== 'CAPTURED' ||
+        payment.status === 'CAPTURED' &&
+        payment.razorpayPaymentId &&
         payment.razorpayPaymentId !== params.razorpayPaymentId
       ) {
-        await tx.payment.updateMany({
-          where: { id: payment.id, status: { not: 'CAPTURED' } },
+        throw new CheckoutError(
+          'Another payment has already been captured for this order.',
+          409,
+          'PAYMENT_ALREADY_CAPTURED',
+        );
+      }
+
+      if (payment.order.status === 'CANCELLED') {
+        throw new CheckoutError(
+          'Cancelled orders cannot be finalized.',
+          409,
+          'ORDER_CANCELLED',
+        );
+      }
+
+      if (['FAILED', 'CANCELLED'].includes(payment.status)) {
+        throw new CheckoutError(
+          'This payment attempt is no longer active and cannot be finalized.',
+          409,
+          'PAYMENT_NOT_RECOVERABLE',
+        );
+      }
+
+      if (params.webhookEventId) {
+        const eventClaim = await tx.razorpayWebhookEvent.createMany({
+          data: [
+            {
+              id: params.webhookEventId,
+              eventType: params.webhookEventType || 'payment.captured',
+              orderId: payment.orderId,
+            },
+          ],
+          skipDuplicates: true,
+        });
+        if (eventClaim.count === 0) {
+          return { order: payment.order, alreadyProcessed: true };
+        }
+      }
+
+      if (payment.order.paymentStatus === 'PAID') {
+        if (
+          payment.status !== 'CAPTURED' ||
+          payment.razorpayPaymentId !== params.razorpayPaymentId
+        ) {
+          await tx.payment.updateMany({
+            where: {
+              id: payment.id,
+              razorpayMode: params.expectedMode,
+              status: { in: ['INITIATED', 'AUTHORIZED', 'CAPTURE_PENDING', 'CANCEL_PENDING'] },
+              OR: [
+                { razorpayPaymentId: null },
+                { razorpayPaymentId: params.razorpayPaymentId },
+              ],
+            },
+            data: {
+              status: 'CAPTURED',
+              razorpayPaymentId: params.razorpayPaymentId,
+              failureReason:
+                'Additional Razorpay capture recorded after the order was paid; manual refund review required.',
+            },
+          });
+        } else if (payment.failureReason) {
+          await tx.payment.updateMany({
+            where: {
+              id: payment.id,
+              status: 'CAPTURED',
+              razorpayPaymentId: params.razorpayPaymentId,
+              failureReason: { not: 'Additional Razorpay capture recorded after the order was paid; manual refund review required.' },
+            },
+            data: { failureReason: null },
+          });
+        }
+        return { order: payment.order, alreadyProcessed: true };
+      }
+
+      if (
+        typeof params.paidAmountPaise === 'number' &&
+        params.paidAmountPaise !== payment.amount * 100
+      ) {
+        throw new CheckoutError(
+          'Captured Razorpay amount does not match server order total.',
+          400,
+          'AMOUNT_MISMATCH',
+        );
+      }
+
+      if (params.paidCurrency && params.paidCurrency.toUpperCase() !== payment.currency) {
+        throw new CheckoutError(
+          'Captured Razorpay currency does not match INR.',
+          400,
+          'CURRENCY_MISMATCH',
+        );
+      }
+
+      const paidOrder = await tx.order.updateMany({
+        where: {
+          id: payment.order.id,
+          status: { not: 'CANCELLED' },
+          paymentStatus: { not: 'PAID' },
+        },
+        data: { status: 'CONFIRMED', paymentStatus: 'PAID' },
+      });
+      if (paidOrder.count === 0) {
+        const currentOrder = await tx.order.findUniqueOrThrow({
+          where: { id: payment.order.id },
+          include: { items: true, payments: true, invoice: true },
+        });
+        if (currentOrder.status === 'CANCELLED') {
+          throw new CheckoutError(
+            'Cancelled orders cannot be finalized.',
+            409,
+            'ORDER_CANCELLED',
+          );
+        }
+        const currentPayment = currentOrder.payments.find((p) => p.id === payment.id);
+        if (
+          currentPayment?.status === 'CAPTURED' &&
+          currentPayment.razorpayPaymentId &&
+          currentPayment.razorpayPaymentId !== params.razorpayPaymentId
+        ) {
+          throw new CheckoutError(
+            'Another payment has already been captured for this order.',
+            409,
+            'PAYMENT_ALREADY_CAPTURED',
+          );
+        }
+        return { order: currentOrder, alreadyProcessed: true };
+      }
+
+      await reserveRazorpayPaymentInventoryAtomic(
+        tx,
+        payment.id,
+        payment.order.id,
+        payment.order.items.map((it) => ({
+          productId: it.productId,
+          variantId: it.variantId,
+          quantity: it.quantity,
+          productName: it.productName,
+        })),
+        `Razorpay payment ${params.razorpayPaymentId}`,
+      );
+
+      const capturedPayment = await tx.payment.updateMany({
+        where: {
+          id: payment.id,
+          razorpayMode: params.expectedMode,
+          status: { in: ['INITIATED', 'AUTHORIZED', 'CAPTURE_PENDING', 'CANCEL_PENDING', 'CAPTURED'] },
+          OR: [
+            { razorpayPaymentId: null },
+            { razorpayPaymentId: params.razorpayPaymentId },
+          ],
+        },
+        data: {
+          status: 'CAPTURED',
+          razorpayPaymentId: params.razorpayPaymentId,
+          failureReason: null,
+          ...(params.razorpaySignature ? { razorpaySignature: params.razorpaySignature } : {}),
+        },
+      });
+      if (capturedPayment.count !== 1) {
+        throw new CheckoutError(
+          'Payment identity or state changed concurrently and could not be finalized.',
+          409,
+          'PAYMENT_ALREADY_CAPTURED',
+        );
+      }
+
+      if (!payment.order.invoice) {
+        await tx.invoice.create({
           data: {
-            status: 'CAPTURED',
-            razorpayPaymentId: params.razorpayPaymentId,
-            failureReason:
-              'Additional Razorpay capture recorded after the order was paid; manual refund review required.',
+            invoiceNumber: generateInvoiceNumber(),
+            orderId: payment.order.id,
           },
         });
       }
-      return { order: payment.order, alreadyProcessed: true };
-    }
 
-    if (
-      typeof params.paidAmountPaise === 'number' &&
-      params.paidAmountPaise !== payment.amount * 100
-    ) {
-      throw new CheckoutError(
-        'Captured Razorpay amount does not match server order total.',
-        400,
-        'AMOUNT_MISMATCH',
-      );
-    }
-
-    if (params.paidCurrency && params.paidCurrency.toUpperCase() !== payment.currency) {
-      throw new CheckoutError(
-        'Captured Razorpay currency does not match INR.',
-        400,
-        'CURRENCY_MISMATCH',
-      );
-    }
-
-    const paidOrder = await tx.order.updateMany({
-      where: {
-        id: payment.order.id,
-        paymentStatus: { not: 'PAID' },
-      },
-      data: { status: 'CONFIRMED', paymentStatus: 'PAID' },
-    });
-    if (paidOrder.count === 0) {
-      return { order: payment.order, alreadyProcessed: true };
-    }
-
-    await reserveRazorpayPaymentInventoryAtomic(
-      tx,
-      payment.id,
-      payment.order.id,
-      payment.order.items.map((it) => ({
-        productId: it.productId,
-        variantId: it.variantId,
-        quantity: it.quantity,
-        productName: it.productName,
-      })),
-      `Razorpay payment ${params.razorpayPaymentId}`,
-    );
-
-    const capturedPayment = await tx.payment.updateMany({
-      where: {
-        id: payment.id,
-        status: { not: 'CAPTURED' },
-        razorpayMode: params.expectedMode,
-      },
-      data: {
-        status: 'CAPTURED',
-        razorpayPaymentId: params.razorpayPaymentId,
-        failureReason: null,
-        ...(params.razorpaySignature ? { razorpaySignature: params.razorpaySignature } : {}),
-      },
-    });
-    if (capturedPayment.count !== 1 && payment.status !== 'CAPTURED') {
-      throw new CheckoutError('Payment was already finalized.', 409, 'PAYMENT_ALREADY_FINALIZED');
-    }
-
-    const updatedOrder = await tx.order.update({
-      where: { id: payment.order.id },
-      data: { status: 'CONFIRMED', paymentStatus: 'PAID' },
-      include: {
-        items: true,
-        payments: true,
-        invoice: true,
-      },
-    });
-
-    if (!payment.order.invoice) {
-      await tx.invoice.create({
-        data: {
-          invoiceNumber: generateInvoiceNumber(),
-          orderId: payment.order.id,
-        },
+      // Clear customer cart after confirmed online payment
+      await tx.cartItem.deleteMany({
+        where: { cart: { userId: payment.order.userId } },
       });
-    }
 
-    // Clear customer cart after confirmed online payment
-    const cart = await tx.cart.findUnique({ where: { userId: payment.order.userId } });
-    if (cart) {
-      await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
-    }
+      const finalOrder = await tx.order.findUniqueOrThrow({
+        where: { id: payment.order.id },
+        include: { items: true, payments: true, invoice: true },
+      });
 
-    const finalOrder = await tx.order.findUniqueOrThrow({
-      where: { id: updatedOrder.id },
-      include: { items: true, payments: true, invoice: true },
-    });
-
-    return { order: finalOrder, alreadyProcessed: false };
-  });
+      return { order: finalOrder, alreadyProcessed: false };
+    },
+    { maxWait: 10000, timeout: 15000 },
+  );
 
   if (!txResult.alreadyProcessed) {
     await notifyOrderConfirmation(txResult.order.id).catch((err) => {

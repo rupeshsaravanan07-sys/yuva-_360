@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useParams } from 'react-router-dom';
 import {
   CheckCircle2,
@@ -16,6 +16,10 @@ import { useCart } from '../context/CartContext';
 import { formatINR } from '../utils/format';
 import { downloadAuthenticatedPdf } from '../utils/downloadPdf';
 import { launchRazorpayCheckoutModal } from '../utils/razorpayCheckout';
+import {
+  getRazorpayOrderBannerState,
+  type RazorpayOrderPaymentSummary,
+} from '../utils/razorpayOrderState';
 
 interface ReturnRequestDetail {
   id: string;
@@ -85,7 +89,103 @@ interface OrderDetail {
     invoiceNumber: string;
     issuedAt: string;
   } | null;
+  payments?: RazorpayOrderPaymentSummary[];
   returnRequests?: ReturnRequestDetail[];
+}
+
+export const MAX_RAZORPAY_STATUS_POLLS = 15;
+export const RAZORPAY_STATUS_POLL_INTERVAL_MS = 4000;
+
+export function resolveReconcileOutcome(
+  ok: boolean,
+  data: { paymentStatus?: string; error?: string; message?: string },
+): { clearCart: boolean; feedback: string; isError: boolean } {
+  if (ok && data.paymentStatus === 'PAID') {
+    return {
+      clearCart: true,
+      feedback: 'Payment verified! Order confirmed and stock reserved.',
+      isError: false,
+    };
+  }
+  if (data.paymentStatus === 'FAILED') {
+    return {
+      clearCart: false,
+      feedback: data.error || 'Razorpay confirmed that this payment failed.',
+      isError: true,
+    };
+  }
+  if (!ok) {
+    return {
+      clearCart: false,
+      feedback: data.error || data.message || 'Unable to verify Razorpay payment status.',
+      isError: true,
+    };
+  }
+  return {
+    clearCart: false,
+    feedback:
+      data.message || 'Razorpay payment status is being finalized. Please check again shortly.',
+    isError: false,
+  };
+}
+
+export async function requestRazorpayReconciliation(
+  orderId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ clearCart: boolean; feedback: string; isError: boolean }> {
+  const res = await fetchImpl('/api/checkout/razorpay/reconcile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ orderId }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    paymentStatus?: string;
+    error?: string;
+    message?: string;
+  };
+  return resolveReconcileOutcome(res.ok, data);
+}
+
+export function attachRazorpayStatusPolling(params: {
+  orderId: string | null;
+  shouldAutoRefresh: boolean;
+  pollCountRef: { current: { orderId: string | null; count: number } };
+  onPoll: () => void;
+  maxPolls?: number;
+  intervalMs?: number;
+}): (() => void) | undefined {
+  const {
+    orderId,
+    shouldAutoRefresh,
+    pollCountRef,
+    onPoll,
+    maxPolls = MAX_RAZORPAY_STATUS_POLLS,
+    intervalMs = RAZORPAY_STATUS_POLL_INTERVAL_MS,
+  } = params;
+
+  if (!orderId || !shouldAutoRefresh) return undefined;
+  if (pollCountRef.current.orderId !== orderId) {
+    pollCountRef.current = { orderId, count: 0 };
+  }
+  if (pollCountRef.current.count >= maxPolls) return undefined;
+
+  const timer = window.setInterval(() => {
+    if (pollCountRef.current.orderId !== orderId) {
+      pollCountRef.current = { orderId, count: 0 };
+    }
+    if (pollCountRef.current.count >= maxPolls) {
+      window.clearInterval(timer);
+      return;
+    }
+    pollCountRef.current.count += 1;
+    if (pollCountRef.current.count >= maxPolls) {
+      window.clearInterval(timer);
+    }
+    onPoll();
+  }, intervalMs);
+
+  return () => window.clearInterval(timer);
 }
 
 export const OrderConfirmationPage: React.FC = () => {
@@ -98,7 +198,15 @@ export const OrderConfirmationPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [retryingPayment, setRetryingPayment] = useState(false);
+  const [checkingPayment, setCheckingPayment] = useState(false);
   const [paymentFeedback, setPaymentFeedback] = useState<string | null>(null);
+  const [paymentFeedbackIsError, setPaymentFeedbackIsError] = useState(false);
+  const autoReconciledOrderRef = useRef<string | null>(null);
+  const pollCountRef = useRef<{ orderId: string | null; count: number }>({
+    orderId: null,
+    count: 0,
+  });
+  const latestReconcileRef = useRef<() => Promise<void>>(async () => {});
 
   const [retItemId, setRetItemId] = useState('');
   const [retType, setRetType] = useState<'REFUND' | 'EXCHANGE'>('REFUND');
@@ -144,6 +252,63 @@ export const OrderConfirmationPage: React.FC = () => {
   useEffect(() => {
     loadOrderData();
   }, [loadOrderData]);
+
+  const handleReconcileRazorpay = useCallback(async () => {
+    if (!order || !user) return;
+    setCheckingPayment(true);
+    try {
+      const outcome = await requestRazorpayReconciliation(order.id);
+      if (outcome.clearCart) {
+        clearCart();
+      }
+      setPaymentFeedback(outcome.feedback);
+      setPaymentFeedbackIsError(outcome.isError);
+      await loadOrderData();
+    } catch {
+      setPaymentFeedback('Unable to check payment status right now. Please try again in a moment.');
+      setPaymentFeedbackIsError(true);
+    } finally {
+      setCheckingPayment(false);
+    }
+  }, [order, user, clearCart, loadOrderData]);
+
+  latestReconcileRef.current = handleReconcileRazorpay;
+
+  const orderId = order?.id ?? null;
+  const activeBanner = order ? getRazorpayOrderBannerState(order) : null;
+  const shouldAutoRefresh = Boolean(user && orderId && activeBanner?.shouldAutoRefresh);
+  const shouldAutoReconcile = Boolean(
+    user &&
+      orderId &&
+      (activeBanner?.mode === 'CAPTURED_PENDING' ||
+        activeBanner?.mode === 'CAPTURE_IN_FLIGHT'),
+  );
+
+  useEffect(() => {
+    if (pollCountRef.current.orderId !== orderId) {
+      pollCountRef.current = { orderId, count: 0 };
+    }
+  }, [orderId]);
+
+  useEffect(() => {
+    if (!orderId || !shouldAutoReconcile) return;
+    if (autoReconciledOrderRef.current === orderId) return;
+    autoReconciledOrderRef.current = orderId;
+    void latestReconcileRef.current();
+  }, [orderId, shouldAutoReconcile]);
+
+  useEffect(
+    () =>
+      attachRazorpayStatusPolling({
+        orderId,
+        shouldAutoRefresh,
+        pollCountRef,
+        onPoll: () => {
+          void loadOrderData();
+        },
+      }),
+    [orderId, shouldAutoRefresh, loadOrderData],
+  );
 
   const handleUploadEvidence = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -303,22 +468,13 @@ export const OrderConfirmationPage: React.FC = () => {
     addr = {};
   }
 
-  const isUnpaidRazorpay =
-    order.paymentMethod === 'RAZORPAY' &&
-    order.paymentStatus !== 'PAID' &&
-    order.paymentStatus !== 'REFUNDED' &&
-    order.status !== 'CANCELLED';
-
+  const bannerState = getRazorpayOrderBannerState(order);
   const statusBadge =
-    order.status === 'CANCELLED'
-      ? { label: 'Order Cancelled', tone: 'bg-red-500/15 text-red-300', icon: AlertTriangle }
-      : order.paymentStatus === 'FAILED'
-        ? { label: 'Payment Failed', tone: 'bg-red-500/15 text-red-300', icon: AlertTriangle }
-        : order.paymentStatus === 'CANCELLED'
-          ? { label: 'Payment Cancelled', tone: 'bg-amber-500/15 text-amber-300', icon: AlertTriangle }
-          : order.paymentStatus === 'PENDING'
-            ? { label: 'Payment Pending', tone: 'bg-amber-500/15 text-amber-300', icon: AlertTriangle }
-            : { label: 'Order Confirmed', tone: 'bg-emerald-500/15 text-emerald-300', icon: CheckCircle2 };
+    bannerState.badgeTone === 'danger'
+      ? { label: bannerState.badgeLabel, tone: 'bg-red-500/15 text-red-300', icon: AlertTriangle }
+      : bannerState.badgeTone === 'warning'
+        ? { label: bannerState.badgeLabel, tone: 'bg-amber-500/15 text-amber-300', icon: AlertTriangle }
+        : { label: bannerState.badgeLabel, tone: 'bg-emerald-500/15 text-emerald-300', icon: CheckCircle2 };
 
   const StatusIcon = statusBadge.icon;
 
@@ -349,33 +505,49 @@ export const OrderConfirmationPage: React.FC = () => {
             </div>
           </div>
 
-          {isUnpaidRazorpay && (
+          {bannerState.mode !== 'NONE' && (
             <div className="mt-6 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-100">
-              <div>
-                <p className="font-bold uppercase">
-                  {order.paymentStatus === 'FAILED'
-                    ? 'Online Payment Not Completed'
-                    : order.paymentStatus === 'CANCELLED'
-                      ? 'Checkout Window Was Closed'
-                      : 'Awaiting Payment Verification'}
-                </p>
-                <p className="mt-1 text-amber-200/80">
-                  Stock has not been reserved yet. Retry Razorpay payment to confirm this order.
-                </p>
+              <div className="max-w-xl">
+                <p className="font-bold uppercase">{bannerState.heading}</p>
+                <p className="mt-1 text-amber-200/80">{bannerState.description}</p>
               </div>
-              <button
-                type="button"
-                disabled={retryingPayment}
-                onClick={handleRetryRazorpay}
-                className="rounded-full bg-[#C8FF00] px-5 py-2.5 text-xs font-extrabold text-black uppercase hover:bg-[#d8ff4d] disabled:opacity-50"
-              >
-                {retryingPayment ? 'Opening Razorpay...' : 'Retry Razorpay Payment'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {bannerState.allowReconcile && (
+                  <button
+                    type="button"
+                    disabled={checkingPayment || retryingPayment}
+                    onClick={() => void handleReconcileRazorpay()}
+                    className={`rounded-full px-5 py-2.5 text-xs font-extrabold uppercase disabled:opacity-50 ${
+                      bannerState.allowRetry
+                        ? 'border border-amber-400/40 text-amber-100 hover:bg-amber-400/10'
+                        : 'bg-[#C8FF00] text-black hover:bg-[#d8ff4d]'
+                    }`}
+                  >
+                    {checkingPayment ? 'Checking Status...' : 'Check Payment Status'}
+                  </button>
+                )}
+                {bannerState.allowRetry && (
+                  <button
+                    type="button"
+                    disabled={retryingPayment || checkingPayment}
+                    onClick={handleRetryRazorpay}
+                    className="rounded-full bg-[#C8FF00] px-5 py-2.5 text-xs font-extrabold text-black uppercase hover:bg-[#d8ff4d] disabled:opacity-50"
+                  >
+                    {retryingPayment ? 'Opening Razorpay...' : 'Retry Razorpay Payment'}
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
           {paymentFeedback && (
-            <div className="mt-4 rounded-xl border border-[#C8FF00]/30 bg-[#C8FF00]/10 px-4 py-2.5 text-xs text-[#C8FF00]">
+            <div
+              className={`mt-4 rounded-xl border px-4 py-2.5 text-xs ${
+                paymentFeedbackIsError
+                  ? 'border-red-500/40 bg-red-500/10 text-red-200'
+                  : 'border-[#C8FF00]/30 bg-[#C8FF00]/10 text-[#C8FF00]'
+              }`}
+            >
               {paymentFeedback}
             </div>
           )}

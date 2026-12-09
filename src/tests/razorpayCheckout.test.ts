@@ -3,6 +3,14 @@ import {
   launchRazorpayCheckoutModal,
   type RazorpayOrderSession,
 } from '../utils/razorpayCheckout';
+import { getRazorpayOrderBannerState } from '../utils/razorpayOrderState';
+import {
+  MAX_RAZORPAY_STATUS_POLLS,
+  RAZORPAY_STATUS_POLL_INTERVAL_MS,
+  attachRazorpayStatusPolling,
+  requestRazorpayReconciliation,
+  resolveReconcileOutcome,
+} from '../pages/OrderConfirmationPage';
 
 interface MockRazorpayInstance {
   options: Record<string, unknown>;
@@ -367,5 +375,297 @@ describe('launchRazorpayCheckoutModal (handler-based Standard Checkout)', () => 
 
     expect(onCancelled).toHaveBeenCalledTimes(1);
     expect(onVerified).not.toHaveBeenCalled();
+  });
+});
+
+describe('getRazorpayOrderBannerState (OrderConfirmationPage state)', () => {
+  it('shows confirmation/reconcile UI without retry for CAPTURED-but-pending orders', () => {
+    const state = getRazorpayOrderBannerState({
+      status: 'ORDER_PLACED',
+      paymentMethod: 'RAZORPAY',
+      paymentStatus: 'PENDING',
+      payments: [
+        {
+          id: 'pay_rec_1',
+          method: 'RAZORPAY',
+          status: 'CAPTURED',
+          amount: 469,
+          currency: 'INR',
+          razorpayOrderId: 'order_123',
+          failureReason: 'Razorpay confirmed capture; order finalization requires reconciliation.',
+          stockReservedAt: null,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+
+    expect(state.mode).toBe('CAPTURED_PENDING');
+    expect(state.heading).toBe('Payment received — confirming your order');
+    expect(state.allowRetry).toBe(false);
+    expect(state.allowReconcile).toBe(true);
+    expect(state.shouldAutoRefresh).toBe(true);
+  });
+
+  it('shows stock-shortage guidance without retry when CAPTURED order hit insufficient stock', () => {
+    const state = getRazorpayOrderBannerState({
+      status: 'ORDER_PLACED',
+      paymentMethod: 'RAZORPAY',
+      paymentStatus: 'PENDING',
+      payments: [
+        {
+          id: 'pay_rec_2',
+          method: 'RAZORPAY',
+          status: 'CAPTURED',
+          amount: 469,
+          currency: 'INR',
+          razorpayOrderId: 'order_456',
+          failureReason:
+            'Razorpay confirmed capture, but stock is currently insufficient; replenish stock and reconcile.',
+          stockReservedAt: null,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+
+    expect(state.mode).toBe('CAPTURED_PENDING');
+    expect(state.allowRetry).toBe(false);
+    expect(state.description).toContain('stock allocation');
+  });
+
+  it('disallows retry when AUTHORIZED or CAPTURE_PENDING and allows retry only for INITIATED/FAILED', () => {
+    const authorizedState = getRazorpayOrderBannerState({
+      status: 'ORDER_PLACED',
+      paymentMethod: 'RAZORPAY',
+      paymentStatus: 'PENDING',
+      payments: [
+        {
+          id: 'pay_rec_3',
+          method: 'RAZORPAY',
+          status: 'AUTHORIZED',
+          amount: 469,
+          currency: 'INR',
+          razorpayOrderId: 'order_789',
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+    expect(authorizedState.mode).toBe('CAPTURE_IN_FLIGHT');
+    expect(authorizedState.allowRetry).toBe(false);
+    expect(authorizedState.allowReconcile).toBe(true);
+
+    const initiatedState = getRazorpayOrderBannerState({
+      status: 'ORDER_PLACED',
+      paymentMethod: 'RAZORPAY',
+      paymentStatus: 'PENDING',
+      payments: [
+        {
+          id: 'pay_rec_4',
+          method: 'RAZORPAY',
+          status: 'INITIATED',
+          amount: 469,
+          currency: 'INR',
+          razorpayOrderId: 'order_000',
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+    expect(initiatedState.mode).toBe('RETRY_ALLOWED');
+    expect(initiatedState.allowRetry).toBe(true);
+    expect(initiatedState.description).toBe(
+      'Stock has not been reserved yet. Retry Razorpay payment to confirm this order.',
+    );
+
+    const paidState = getRazorpayOrderBannerState({
+      status: 'CONFIRMED',
+      paymentMethod: 'RAZORPAY',
+      paymentStatus: 'PAID',
+      payments: [],
+    });
+    expect(paidState.mode).toBe('NONE');
+    expect(paidState.shouldAutoRefresh).toBe(false);
+  });
+});
+
+describe('OrderConfirmationPage polling timeout & reconciliation error display', () => {
+  const originalWindow = globalThis.window;
+
+  afterEach(() => {
+    vi.useRealTimers();
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: originalWindow,
+    });
+  });
+
+  it('reaches polling timeout despite repeated order refreshes and stops on terminal state or new orderId', () => {
+    vi.useFakeTimers();
+    const setIntervalSpy = vi.fn((...args: Parameters<typeof globalThis.setInterval>) =>
+      globalThis.setInterval(...args),
+    );
+    const clearIntervalSpy = vi.fn((...args: Parameters<typeof globalThis.clearInterval>) =>
+      globalThis.clearInterval(...args),
+    );
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        setInterval: setIntervalSpy,
+        clearInterval: clearIntervalSpy,
+      },
+    });
+
+    const pollCountRef: { current: { orderId: string | null; count: number } } = {
+      current: { orderId: null, count: 0 },
+    };
+
+    const refreshedOrderPayloads = Array.from({ length: MAX_RAZORPAY_STATUS_POLLS + 3 }, (_, idx) => ({
+      id: 'ord_poll_1',
+      status: 'ORDER_PLACED',
+      paymentMethod: 'RAZORPAY',
+      paymentStatus: 'PENDING',
+      refreshedAt: idx,
+    }));
+
+    const onPoll = vi.fn(() => {
+      // Simulate repeated setOrder() producing brand-new order objects with identical id and PENDING status
+      const nextOrder = refreshedOrderPayloads[onPoll.mock.calls.length - 1];
+      const nextBanner = getRazorpayOrderBannerState({ ...nextOrder, payments: [] });
+      expect(nextBanner.shouldAutoRefresh).toBe(true);
+    });
+
+    const stopPolling = attachRazorpayStatusPolling({
+      orderId: 'ord_poll_1',
+      shouldAutoRefresh: true,
+      pollCountRef,
+      onPoll,
+    });
+    expect(stopPolling).toBeTypeOf('function');
+    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+
+    // Advance well past MAX_RAZORPAY_STATUS_POLLS intervals (e.g., 25 ticks = 100s)
+    vi.advanceTimersByTime(RAZORPAY_STATUS_POLL_INTERVAL_MS * (MAX_RAZORPAY_STATUS_POLLS + 10));
+    expect(onPoll).toHaveBeenCalledTimes(MAX_RAZORPAY_STATUS_POLLS);
+    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(clearIntervalSpy).toHaveBeenCalled();
+    expect(pollCountRef.current).toEqual({
+      orderId: 'ord_poll_1',
+      count: MAX_RAZORPAY_STATUS_POLLS,
+    });
+
+    // Re-attaching with the same still-pending orderId must not reset counter or create another interval
+    const reattached = attachRazorpayStatusPolling({
+      orderId: 'ord_poll_1',
+      shouldAutoRefresh: true,
+      pollCountRef,
+      onPoll,
+    });
+    expect(reattached).toBeUndefined();
+    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(RAZORPAY_STATUS_POLL_INTERVAL_MS * 5);
+    expect(onPoll).toHaveBeenCalledTimes(MAX_RAZORPAY_STATUS_POLLS);
+
+    // Terminal state does not start polling
+    const stoppedTerminal = attachRazorpayStatusPolling({
+      orderId: 'ord_poll_terminal',
+      shouldAutoRefresh: false,
+      pollCountRef,
+      onPoll,
+    });
+    expect(stoppedTerminal).toBeUndefined();
+
+    // Changing orderId resets poll counter and stops immediately when cleaned up on terminal state
+    const onPollSecondOrder = vi.fn();
+    const stopSecondOrder = attachRazorpayStatusPolling({
+      orderId: 'ord_poll_2',
+      shouldAutoRefresh: true,
+      pollCountRef,
+      onPoll: onPollSecondOrder,
+    });
+    expect(setIntervalSpy).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(RAZORPAY_STATUS_POLL_INTERVAL_MS * 2);
+    expect(onPollSecondOrder).toHaveBeenCalledTimes(2);
+    stopSecondOrder?.();
+    vi.advanceTimersByTime(RAZORPAY_STATUS_POLL_INTERVAL_MS * 5);
+    expect(onPollSecondOrder).toHaveBeenCalledTimes(2);
+    stopPolling?.();
+  });
+
+  it('displays data.error on 4xx/5xx/invalid-JSON reconciliation responses instead of generic pending copy', async () => {
+    expect(
+      resolveReconcileOutcome(false, {
+        error: 'No recoverable Razorpay payment attempt was found for this order.',
+      }),
+    ).toEqual({
+      clearCart: false,
+      feedback: 'No recoverable Razorpay payment attempt was found for this order.',
+      isError: true,
+    });
+
+    expect(
+      resolveReconcileOutcome(false, {
+        error: 'Checkout processing failed.',
+      }),
+    ).toEqual({
+      clearCart: false,
+      feedback: 'Checkout processing failed.',
+      isError: true,
+    });
+
+    expect(resolveReconcileOutcome(false, {})).toEqual({
+      clearCart: false,
+      feedback: 'Unable to verify Razorpay payment status.',
+      isError: true,
+    });
+
+    expect(
+      resolveReconcileOutcome(false, {
+        paymentStatus: 'FAILED',
+        error: 'Razorpay confirmed that the payment failed.',
+      }),
+    ).toEqual({
+      clearCart: false,
+      feedback: 'Razorpay confirmed that the payment failed.',
+      isError: true,
+    });
+
+    expect(resolveReconcileOutcome(true, { paymentStatus: 'PAID' })).toEqual({
+      clearCart: true,
+      feedback: 'Payment verified! Order confirmed and stock reserved.',
+      isError: false,
+    });
+
+    const mockFetch4xx = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({ error: 'Cancelled orders cannot be finalized.' }),
+    }) as unknown as typeof fetch;
+    expect(await requestRazorpayReconciliation('ord_1', mockFetch4xx)).toEqual({
+      clearCart: false,
+      feedback: 'Cancelled orders cannot be finalized.',
+      isError: true,
+    });
+
+    const mockFetch5xx = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: async () => ({ error: 'Checkout processing failed.' }),
+    }) as unknown as typeof fetch;
+    expect(await requestRazorpayReconciliation('ord_1', mockFetch5xx)).toEqual({
+      clearCart: false,
+      feedback: 'Checkout processing failed.',
+      isError: true,
+    });
+
+    const mockFetchInvalidJson = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 502,
+      json: async () => {
+        throw new SyntaxError('Unexpected token < in JSON');
+      },
+    }) as unknown as typeof fetch;
+    expect(await requestRazorpayReconciliation('ord_1', mockFetchInvalidJson)).toEqual({
+      clearCart: false,
+      feedback: 'Unable to verify Razorpay payment status.',
+      isError: true,
+    });
   });
 });

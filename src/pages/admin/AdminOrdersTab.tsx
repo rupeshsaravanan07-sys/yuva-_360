@@ -17,6 +17,14 @@ export interface AdminOrder {
   createdAt: string;
   user: { id: string; fullName: string; email: string | null; phone: string | null };
   items: Array<{ id: string; productName: string; variantLabel: string | null; quantity: number; lineTotal: number }>;
+  payments?: Array<{
+    id: string;
+    status: string;
+    razorpayOrderId: string | null;
+    razorpayPaymentId: string | null;
+    failureReason: string | null;
+    stockReservedAt: string | null;
+  }>;
   invoice: { invoiceNumber: string } | null;
 }
 
@@ -46,6 +54,8 @@ export const AdminOrdersTab: React.FC<AdminOrdersTabProps> = ({
   const [methodFilter, setMethodFilter] = useState('ALL');
   const [selected, setSelected] = useState<AdminOrder | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reconciling, setReconciling] = useState(false);
+  const [reconcileMessage, setReconcileMessage] = useState<string | null>(null);
 
   const filtered = orders.filter((o) => {
     if (statusFilter !== 'ALL' && o.status !== statusFilter) return false;
@@ -79,6 +89,33 @@ export const AdminOrdersTab: React.FC<AdminOrdersTabProps> = ({
     }
     setSelected(null);
     await onRefresh();
+  };
+
+  const handleReconcilePayment = async (orderId: string) => {
+    setError(null);
+    setReconcileMessage(null);
+    setReconciling(true);
+    try {
+      const res = await fetch(`/api/admin/orders/${orderId}/payments/reconcile`, {
+        method: 'POST',
+        credentials: 'include',
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Unable to reconcile Razorpay payment.');
+        return;
+      }
+      const stockHint =
+        data.reasonCode === 'INSUFFICIENT_STOCK'
+          ? ' Replenish item stock in the Inventory tab and click Reconcile again, or refund in Razorpay before cancelling.'
+          : '';
+      setReconcileMessage(`${data.outcome}: ${data.message}${stockHint}`);
+      await onRefresh();
+    } catch {
+      setError('Unable to reach reconciliation endpoint.');
+    } finally {
+      setReconciling(false);
+    }
   };
 
   return (
@@ -180,7 +217,11 @@ export const AdminOrdersTab: React.FC<AdminOrdersTabProps> = ({
                   <td className="px-4 py-3 text-right">
                     <button
                       type="button"
-                      onClick={() => setSelected(ord)}
+                      onClick={() => {
+                        setError(null);
+                        setReconcileMessage(null);
+                        setSelected(ord);
+                      }}
                       className="inline-flex items-center gap-1 rounded-lg border border-white/15 px-2.5 py-1.5 text-xs text-zinc-200 hover:border-[#C8FF00]"
                     >
                       <Eye className="h-3.5 w-3.5" /> Open
@@ -273,6 +314,41 @@ export const AdminOrdersTab: React.FC<AdminOrdersTabProps> = ({
                   <span>{formatINR(selected.totalAmount)}</span>
                 </div>
               </div>
+
+              {selected.paymentMethod === 'RAZORPAY' && selected.paymentStatus !== 'PAID' && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-semibold text-amber-200 uppercase">
+                        Razorpay Recovery
+                      </div>
+                      <p className="mt-1 text-zinc-300">
+                        Latest payment state:{' '}
+                        <strong>{selected.payments?.[0]?.status || 'INITIATED'}</strong>
+                        {selected.payments?.[0]?.razorpayPaymentId
+                          ? ` (${selected.payments[0].razorpayPaymentId})`
+                          : ''}
+                      </p>
+                      {selected.payments?.[0]?.failureReason && (
+                        <p className="mt-1 text-amber-200/80">
+                          {selected.payments[0].failureReason}
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={reconciling}
+                      onClick={() => void handleReconcilePayment(selected.id)}
+                      className="rounded-lg bg-[#C8FF00] px-3 py-1.5 text-xs font-bold text-black uppercase hover:bg-[#d8ff4d] disabled:opacity-50"
+                    >
+                      {reconciling ? 'Reconciling...' : 'Reconcile Razorpay Payment'}
+                    </button>
+                  </div>
+                  {reconcileMessage && (
+                    <p className="mt-2 text-xs text-[#C8FF00]">{reconcileMessage}</p>
+                  )}
+                </div>
+              )}
 
               <div className="rounded-xl border border-white/10 bg-black/30 p-3.5">
                 <div className="font-semibold text-white uppercase">Update Order Status</div>

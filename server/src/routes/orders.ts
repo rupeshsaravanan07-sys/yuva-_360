@@ -41,6 +41,7 @@ router.get('/orders/:id', async (req, res) => {
     include: {
       items: true,
       payments: {
+        orderBy: { createdAt: 'desc' },
         select: {
           id: true,
           method: true,
@@ -48,6 +49,8 @@ router.get('/orders/:id', async (req, res) => {
           amount: true,
           currency: true,
           razorpayOrderId: true,
+          failureReason: true,
+          stockReservedAt: true,
           createdAt: true,
         },
       },
