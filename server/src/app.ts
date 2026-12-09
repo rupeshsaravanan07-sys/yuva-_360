@@ -30,6 +30,7 @@ export function createApp() {
   app.use(
     helmet({
       crossOriginResourcePolicy: { policy: 'cross-origin' },
+      crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
       contentSecurityPolicy: env.isProd
         ? {
             directives: {
@@ -38,8 +39,14 @@ export function createApp() {
               styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
               fontSrc: ["'self'", 'https://fonts.gstatic.com'],
               imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
-              connectSrc: ["'self'", 'https://api.razorpay.com', 'https://lumberjack.razorpay.com'],
+              connectSrc: [
+                "'self'",
+                'https://api.razorpay.com',
+                'https://lumberjack.razorpay.com',
+                'https://lumberjack-metrics.razorpay.com',
+              ],
               frameSrc: ["'self'", 'https://api.razorpay.com', 'https://checkout.razorpay.com'],
+              formAction: ["'self'", 'https://api.razorpay.com'],
             },
           }
         : false,

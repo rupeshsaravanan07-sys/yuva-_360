@@ -59,6 +59,7 @@ export async function launchRazorpayCheckoutModal(params: {
     name: 'Yuva360 Sports Club',
     description: `Order ${session.orderNumber}`,
     order_id: session.razorpayOrderId,
+    redirect: false,
     prefill,
     theme: { color: '#C8FF00' },
     handler: async (resp: {
