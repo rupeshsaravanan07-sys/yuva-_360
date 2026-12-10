@@ -1,41 +1,14 @@
-import fs from 'fs';
-import path from 'path';
 import crypto from 'crypto';
 import { Router } from 'express';
-import multer from 'multer';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { requireAdminAuth } from '../middleware/auth';
 import { validateBody } from '../middleware/validate';
+import { createImageUploadHandler } from '../services/cloudinaryService';
 import { checkAndNotifyInventoryAlerts } from '../services/notificationService';
 
 const router = Router();
 router.use(requireAdminAuth(['SUPER_ADMIN', 'ADMIN']));
-
-// Configure safe local product image uploads in public/uploads/products
-const uploadDir = path.resolve(process.cwd(), 'public', 'uploads', 'products');
-fs.mkdirSync(uploadDir, { recursive: true });
-
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, uploadDir),
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase() || '.jpg';
-    const safeExt = ['.jpg', '.jpeg', '.png', '.webp'].includes(ext) ? ext : '.jpg';
-    cb(null, `prod-${Date.now()}-${crypto.randomBytes(4).toString('hex')}${safeExt}`);
-  },
-});
-
-const upload = multer({
-  storage,
-  limits: { fileSize: 5 * 1024 * 1024, files: 8 },
-  fileFilter: (_req, file, cb) => {
-    if (['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
-      cb(null, true);
-    } else {
-      cb(new Error('Only JPG, PNG, and WebP product images are allowed.'));
-    }
-  },
-});
 
 const categorySchema = z.object({
   name: z.string().trim().min(2).max(60),
@@ -97,18 +70,17 @@ function toSlug(name: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
-// POST /api/admin/uploads (Multi-image upload)
-router.post('/uploads', (req, res) => {
-  upload.array('images', 8)(req, res, (err) => {
-    if (err) {
-      res.status(400).json({ error: err.message || 'Image upload failed.' });
-      return;
-    }
-    const files = (req.files as Express.Multer.File[]) || [];
-    const urls = files.map((f) => `/uploads/products/${f.filename}`);
-    res.status(201).json({ urls });
-  });
-});
+// POST /api/admin/uploads (Multi-image upload via Cloudinary or dev local fallback)
+router.post(
+  '/uploads',
+  createImageUploadHandler({
+    maxFiles: 8,
+    invalidTypeMessage: 'Only JPG, PNG, and WebP product images are allowed.',
+    folder: 'yuva360/products',
+    localSubdir: 'products',
+    localPrefix: 'prod',
+  }),
+);
 
 // GET /api/admin/categories
 router.get('/categories', async (_req, res) => {

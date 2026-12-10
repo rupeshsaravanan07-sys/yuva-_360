@@ -1,40 +1,13 @@
-import fs from 'fs';
-import path from 'path';
-import crypto from 'crypto';
 import { Router } from 'express';
-import multer from 'multer';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { requireCustomerAuth } from '../middleware/auth';
 import { validateBody } from '../middleware/validate';
 import { recordOrderStatusHistory } from '../services/checkoutService';
+import { createImageUploadHandler } from '../services/cloudinaryService';
 import { notifyReturnOrRefundOrExchange } from '../services/notificationService';
 
 const router = Router();
-
-const evidenceDir = path.resolve(process.cwd(), 'public', 'uploads', 'returns');
-fs.mkdirSync(evidenceDir, { recursive: true });
-
-const evidenceStorage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, evidenceDir),
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase() || '.jpg';
-    const safeExt = ['.jpg', '.jpeg', '.png', '.webp'].includes(ext) ? ext : '.jpg';
-    cb(null, `ret-${Date.now()}-${crypto.randomBytes(4).toString('hex')}${safeExt}`);
-  },
-});
-
-const uploadEvidence = multer({
-  storage: evidenceStorage,
-  limits: { fileSize: 5 * 1024 * 1024, files: 4 },
-  fileFilter: (_req, file, cb) => {
-    if (['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
-      cb(null, true);
-    } else {
-      cb(new Error('Only JPG, PNG, and WebP supporting images are allowed.'));
-    }
-  },
-});
 
 export async function getOrCreateReturnPolicy() {
   return prisma.returnPolicy.upsert({
@@ -72,18 +45,18 @@ router.get('/policy', async (_req, res) => {
   res.json({ policy });
 });
 
-// POST /api/returns/upload-evidence (Customer supporting photo upload)
-router.post('/upload-evidence', requireCustomerAuth, (req, res) => {
-  uploadEvidence.array('images', 4)(req, res, (err) => {
-    if (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Image upload failed' });
-      return;
-    }
-    const files = (req.files as Express.Multer.File[]) ?? [];
-    const urls = files.map((f) => `/uploads/returns/${f.filename}`);
-    res.status(201).json({ urls });
-  });
-});
+// POST /api/returns/upload-evidence (Customer supporting photo upload via Cloudinary or dev local fallback)
+router.post(
+  '/upload-evidence',
+  requireCustomerAuth,
+  createImageUploadHandler({
+    maxFiles: 4,
+    invalidTypeMessage: 'Only JPG, PNG, and WebP supporting images are allowed.',
+    folder: 'yuva360/returns',
+    localSubdir: 'returns',
+    localPrefix: 'ret',
+  }),
+);
 
 // GET /api/returns (Customer's return/exchange history)
 router.get('/', requireCustomerAuth, async (req, res) => {

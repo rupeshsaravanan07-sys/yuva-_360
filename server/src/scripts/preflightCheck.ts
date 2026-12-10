@@ -130,6 +130,22 @@ async function runPreflight() {
         : 'Missing RESEND_API_KEY / RESEND_FROM_EMAIL / BUSINESS_OWNER_EMAIL credentials',
   });
 
+  const cloudinaryCloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim() || '';
+  const cloudinaryApiKey = process.env.CLOUDINARY_API_KEY?.trim() || '';
+  const cloudinaryApiSecret = process.env.CLOUDINARY_API_SECRET?.trim() || '';
+  const cloudinaryReady = Boolean(
+    cloudinaryCloudName && cloudinaryApiKey && cloudinaryApiSecret,
+  );
+  results.push({
+    area: 'Cloudinary Image Storage',
+    status: cloudinaryReady ? 'PASS' : nodeEnv === 'production' ? 'PENDING' : 'WARN',
+    detail: cloudinaryReady
+      ? `Configured for cloud "${cloudinaryCloudName}"`
+      : nodeEnv === 'production'
+        ? 'Missing CLOUDINARY_CLOUD_NAME / CLOUDINARY_API_KEY / CLOUDINARY_API_SECRET'
+        : 'Not configured; local disk fallback active for development only',
+  });
+
   // 5. Return Policy & Build Artifacts
   const policy = await prisma.returnPolicy.findUnique({ where: { id: 'default' } }).catch(() => null);
   results.push({

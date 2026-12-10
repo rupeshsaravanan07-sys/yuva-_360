@@ -6,6 +6,7 @@ import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import {
   env,
+  isCloudinaryConfigured,
   isGoogleAuthConfigured,
   isRazorpayConfigured,
   isResendConfigured,
@@ -89,6 +90,7 @@ export function createApp() {
           googleAuthConfigured: isGoogleAuthConfigured(),
           emailConfigured: isResendConfigured(),
           resendConfigured: isResendConfigured(),
+          cloudinaryConfigured: isCloudinaryConfigured(),
         },
       });
     } catch (err) {

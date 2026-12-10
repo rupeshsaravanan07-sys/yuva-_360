@@ -40,6 +40,9 @@ export const env = {
   resendApiKey: process.env.RESEND_API_KEY?.trim() || '',
   resendFromEmail: process.env.RESEND_FROM_EMAIL?.trim() || '',
   businessOwnerEmail: process.env.BUSINESS_OWNER_EMAIL?.trim() || '',
+  cloudinaryCloudName: process.env.CLOUDINARY_CLOUD_NAME?.trim() || '',
+  cloudinaryApiKey: process.env.CLOUDINARY_API_KEY?.trim() || '',
+  cloudinaryApiSecret: process.env.CLOUDINARY_API_SECRET?.trim() || '',
   smsProvider: process.env.SMS_PROVIDER?.trim().toLowerCase() || '',
   smsApiKey: process.env.SMS_API_KEY?.trim() || '',
   smsTemplateId: process.env.SMS_TEMPLATE_ID?.trim() || '',
@@ -93,6 +96,14 @@ export function getGoogleCallbackUrl(): string {
 
 export function isResendConfigured(): boolean {
   return Boolean(env.resendApiKey && env.resendFromEmail);
+}
+
+export function isCloudinaryConfigured(): boolean {
+  return Boolean(
+    env.cloudinaryCloudName &&
+      env.cloudinaryApiKey &&
+      env.cloudinaryApiSecret,
+  );
 }
 
 export function isSmsConfigured(): boolean {
