@@ -36,16 +36,58 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+const OAUTH_CART_MERGE_KEY = 'yuva360_oauth_cart_merge';
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<CustomerUser | null>(null);
   const [loading, setLoading] = useState(true);
+
+  const clearPendingOAuthCartMerge = () => {
+    try {
+      sessionStorage.removeItem(OAUTH_CART_MERGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const mergeGuestCartIfAny = async () => {
+    try {
+      const raw = localStorage.getItem('apex_arena_cart_v1');
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const res = await fetch('/api/cart/merge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ items: parsed }),
+        });
+        if (res.ok) {
+          localStorage.removeItem('apex_arena_cart_v1');
+        }
+      }
+    } catch {
+      // Ignore merge error if guest cart empty
+    }
+  };
 
   const refreshUser = useCallback(async () => {
     try {
       const res = await fetch('/api/auth/me', { credentials: 'include' });
       if (res.ok) {
         const data = await res.json();
+        let shouldMergeGuestCart = false;
+        try {
+          shouldMergeGuestCart = sessionStorage.getItem(OAUTH_CART_MERGE_KEY) === '1';
+          if (shouldMergeGuestCart) {
+            sessionStorage.removeItem(OAUTH_CART_MERGE_KEY);
+          }
+        } catch {
+          // Ignore storage errors
+        }
+        if (data.user && shouldMergeGuestCart) {
+          await mergeGuestCartIfAny();
+        }
         setUser(data.user ?? null);
       } else {
         setUser(null);
@@ -61,30 +103,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     refreshUser();
   }, [refreshUser]);
 
-  const mergeGuestCartIfAny = async () => {
-    try {
-      const raw = localStorage.getItem('apex_arena_cart_v1');
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        await fetch('/api/cart/merge', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({ items: parsed }),
-        });
-      }
-    } catch {
-      // Ignore merge error if guest cart empty
-    }
-  };
-
   const completeOAuthSession = async () => {
+    clearPendingOAuthCartMerge();
     await refreshUser();
     await mergeGuestCartIfAny();
   };
 
   const login = async (email: string, password: string) => {
+    clearPendingOAuthCartMerge();
     const res = await fetch('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -105,6 +131,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     phone?: string;
     password: string;
   }): Promise<{ devVerifyToken?: string }> => {
+    clearPendingOAuthCartMerge();
     const res = await fetch('/api/auth/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -156,6 +183,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     linkToken: string;
     password: string;
   }): Promise<{ redirect: string }> => {
+    clearPendingOAuthCartMerge();
     const res = await fetch('/api/auth/google/link-confirm', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -188,6 +216,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const verifyGoogleLinkEmail = async (token: string): Promise<string> => {
+    clearPendingOAuthCartMerge();
     const res = await fetch('/api/auth/google/link-verify-email', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

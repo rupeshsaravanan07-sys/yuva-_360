@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Phone,
@@ -36,7 +36,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode }) => {
     confirmGoogleLinkWithPassword,
     requestGoogleLinkEmail,
     verifyGoogleLinkEmail,
-    completeOAuthSession,
   } = useAuth();
 
   const urlMode = searchParams.get('mode');
@@ -131,70 +130,17 @@ export const AuthPage: React.FC<AuthPageProps> = ({ initialMode }) => {
     }
   }, [mode, searchParams, verifyEmail, verifyGoogleLinkEmail, navigate, safeRedirect]);
 
-  const handleGooglePopupMessage = useCallback(
-    async (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return;
-      const payload = event.data as {
-        type?: string;
-        status?: string;
-        error?: string;
-        redirect?: string;
-        linkToken?: string;
-        email?: string;
-        hasPassword?: boolean;
-      };
-      if (payload?.type !== 'yuva360-google-auth') return;
-
-      if (payload.status === 'success') {
-        await completeOAuthSession();
-        navigate(
-          payload.redirect &&
-            payload.redirect.startsWith('/') &&
-            !payload.redirect.startsWith('//')
-            ? payload.redirect
-            : safeRedirect,
-          { replace: true },
-        );
-      } else if (payload.status === 'link_required' && payload.linkToken) {
-        setError(null);
-        setMessage(
-          `An account already exists for ${payload.email}. Confirm ownership below to link Google Sign-In safely.`,
-        );
-        setMode('link-google');
-        setLinkToken(payload.linkToken);
-        setEmail(payload.email || '');
-        setLinkAccountHasPassword(payload.hasPassword !== false);
-        setPassword('');
-      } else {
-        setError(
-          payload.status === 'cancelled'
-            ? 'Google sign-in was cancelled.'
-            : payload.error || 'Google authentication failed.',
-        );
-      }
-    },
-    [completeOAuthSession, navigate, safeRedirect],
-  );
-
-  useEffect(() => {
-    window.addEventListener('message', handleGooglePopupMessage);
-    return () => window.removeEventListener('message', handleGooglePopupMessage);
-  }, [handleGooglePopupMessage]);
-
   const handleContinueWithGoogle = () => {
     setError(null);
     setMessage(null);
-    const startUrl = `/api/auth/google?redirect=${encodeURIComponent(safeRedirect)}&popup=1`;
-    const popup = window.open(
-      startUrl,
-      'yuva360_google_auth',
-      'width=520,height=640,menubar=no,toolbar=no',
-    );
-    if (!popup) {
-      window.location.assign(
-        `/api/auth/google?redirect=${encodeURIComponent(safeRedirect)}`,
-      );
+    try {
+      sessionStorage.setItem('yuva360_oauth_cart_merge', '1');
+    } catch {
+      // Ignore storage errors
     }
+    window.location.assign(
+      `/api/auth/google?redirect=${encodeURIComponent(safeRedirect)}`,
+    );
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
