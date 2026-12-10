@@ -37,10 +37,8 @@ export const env = {
   googleClientId: process.env.GOOGLE_CLIENT_ID?.trim() || '',
   googleClientSecret: process.env.GOOGLE_CLIENT_SECRET?.trim() || '',
   googleCallbackUrl: process.env.GOOGLE_CALLBACK_URL?.trim() || '',
-  gmailClientId: process.env.GMAIL_CLIENT_ID?.trim() || '',
-  gmailClientSecret: process.env.GMAIL_CLIENT_SECRET?.trim() || '',
-  gmailRefreshToken: process.env.GMAIL_REFRESH_TOKEN?.trim() || '',
-  gmailSenderEmail: process.env.GMAIL_SENDER_EMAIL?.trim() || '',
+  resendApiKey: process.env.RESEND_API_KEY?.trim() || '',
+  resendFromEmail: process.env.RESEND_FROM_EMAIL?.trim() || '',
   businessOwnerEmail: process.env.BUSINESS_OWNER_EMAIL?.trim() || '',
   smsProvider: process.env.SMS_PROVIDER?.trim().toLowerCase() || '',
   smsApiKey: process.env.SMS_API_KEY?.trim() || '',
@@ -93,13 +91,8 @@ export function getGoogleCallbackUrl(): string {
   return `${base}/api/auth/google/callback`;
 }
 
-export function isGmailConfigured(): boolean {
-  return Boolean(
-    env.gmailClientId &&
-      env.gmailClientSecret &&
-      env.gmailRefreshToken &&
-      env.gmailSenderEmail,
-  );
+export function isResendConfigured(): boolean {
+  return Boolean(env.resendApiKey && env.resendFromEmail);
 }
 
 export function isSmsConfigured(): boolean {

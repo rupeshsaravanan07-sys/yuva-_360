@@ -7,7 +7,7 @@ import {
   setGoogleCodeExchangeImplementation,
   setGoogleIdTokenVerifyImplementation,
 } from '../src/services/googleAuthService';
-import { resetGmailRuntimeState } from '../src/services/gmailService';
+import { resetResendRuntimeState } from '../src/services/resendService';
 import { seedBaseData } from '../../prisma/seed';
 
 const app = createApp();
@@ -460,7 +460,7 @@ describe('Phase 2 — Database, Auth, Profile, Security & APIs', () => {
     } finally {
       setGoogleCodeExchangeImplementation(undefined);
       setGoogleIdTokenVerifyImplementation(undefined);
-      resetGmailRuntimeState();
+      resetResendRuntimeState();
       env.googleClientId = origGoogleId;
       env.googleClientSecret = origGoogleSecret;
       env.frontendUrl = origFrontendUrl;

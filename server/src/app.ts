@@ -6,9 +6,9 @@ import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import {
   env,
-  isGmailConfigured,
   isGoogleAuthConfigured,
   isRazorpayConfigured,
+  isResendConfigured,
 } from './config/env';
 import { prisma } from './lib/prisma';
 import { apiRateLimiter } from './middleware/rateLimit';
@@ -87,7 +87,8 @@ export function createApp() {
         integrations: {
           razorpayConfigured: isRazorpayConfigured(),
           googleAuthConfigured: isGoogleAuthConfigured(),
-          gmailConfigured: isGmailConfigured(),
+          emailConfigured: isResendConfigured(),
+          resendConfigured: isResendConfigured(),
         },
       });
     } catch (err) {

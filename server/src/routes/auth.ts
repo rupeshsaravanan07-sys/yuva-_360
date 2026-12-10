@@ -3,7 +3,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
-import { env, isGmailConfigured, isGoogleAuthConfigured } from '../config/env';
+import { env, isResendConfigured, isGoogleAuthConfigured } from '../config/env';
 import {
   CUSTOMER_COOKIE_NAME,
   optionalCustomerAuth,
@@ -362,7 +362,7 @@ router.post('/register', authRateLimiter, validateBody(registerSchema), async (r
     const token = signCustomerToken(user.id, user.tokenVersion);
     setAuthCookie(res, token);
 
-    const exposeDevToken = !env.isProd && !isGmailConfigured();
+    const exposeDevToken = !env.isProd && !isResendConfigured();
     res.status(201).json({
       user: {
         id: user.id,
@@ -464,7 +464,7 @@ router.post(
         }).catch((err) => {
           console.error('Resend verification email error:', err);
         });
-        if (!env.isProd && !isGmailConfigured()) {
+        if (!env.isProd && !isResendConfigured()) {
           devVerifyToken = rawVerifyToken;
         }
       }
@@ -939,7 +939,7 @@ router.post(
   },
 );
 
-// POST /api/auth/google/link-email (Send one-time Gmail verification link to prove ownership of existing account)
+// POST /api/auth/google/link-email (Send one-time verification email link to prove ownership of existing account)
 router.post(
   '/google/link-email',
   authRateLimiter,
@@ -978,7 +978,7 @@ router.post(
         console.error('Google link verification email error:', err);
       });
 
-      const exposeDevToken = !env.isProd && !isGmailConfigured();
+      const exposeDevToken = !env.isProd && !isResendConfigured();
       res.json({
         message: `Verification link sent to ${user.email}. Open it to finish linking Google Sign-In.`,
         ...(exposeDevToken ? { devEmailLinkToken: emailLinkToken } : {}),

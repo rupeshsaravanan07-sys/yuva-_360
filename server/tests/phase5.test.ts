@@ -4,10 +4,9 @@ import { createApp } from '../src/app';
 import { env } from '../src/config/env';
 import { prisma } from '../src/lib/prisma';
 import {
-  resetGmailRuntimeState,
-  setGmailAccessTokenProvider,
-  setGmailFetchImplementation,
-} from '../src/services/gmailService';
+  resetResendRuntimeState,
+  setResendSendImplementation,
+} from '../src/services/resendService';
 import { runDeliveryReminders } from '../src/services/reminderService';
 import { seedBaseData } from '../../prisma/seed';
 
@@ -18,10 +17,8 @@ describe('Phase 5 — Automated Asia/Kolkata Delivery Reminders via Gmail', () =
   let custId = '';
   const createdOrderIds: string[] = [];
 
-  const origGmailId = env.gmailClientId;
-  const origGmailSecret = env.gmailClientSecret;
-  const origGmailRefresh = env.gmailRefreshToken;
-  const origGmailSender = env.gmailSenderEmail;
+  const origResendKey = env.resendApiKey;
+  const origResendFrom = env.resendFromEmail;
   const origOwnerEmail = env.businessOwnerEmail;
 
   beforeAll(async () => {
@@ -38,11 +35,9 @@ describe('Phase 5 — Automated Asia/Kolkata Delivery Reminders via Gmail', () =
   });
 
   afterEach(() => {
-    resetGmailRuntimeState();
-    env.gmailClientId = origGmailId;
-    env.gmailClientSecret = origGmailSecret;
-    env.gmailRefreshToken = origGmailRefresh;
-    env.gmailSenderEmail = origGmailSender;
+    resetResendRuntimeState();
+    env.resendApiKey = origResendKey;
+    env.resendFromEmail = origResendFrom;
     env.businessOwnerEmail = origOwnerEmail;
   });
 
@@ -59,20 +54,18 @@ describe('Phase 5 — Automated Asia/Kolkata Delivery Reminders via Gmail', () =
   });
 
   it('schedules 1-day-before and day-of reminders in Asia/Kolkata without duplicates, skips cancelled/delivered, and handles date changes', async () => {
-    env.gmailClientId = 'gmail-client-p5';
-    env.gmailClientSecret = 'gmail-secret-p5';
-    env.gmailRefreshToken = 'gmail-refresh-p5';
-    env.gmailSenderEmail = 'orders@yuva360sports.in';
-    env.businessOwnerEmail = 'owner@yuva360sports.in';
+    env.resendApiKey = 're_test_p5_key';
+    env.resendFromEmail = 'orders@yuva360.in';
+    env.businessOwnerEmail = 'owner@yuva360.in';
 
     let sendCount = 0;
-    setGmailAccessTokenProvider(async () => 'access-token-p5');
-    setGmailFetchImplementation(async () => {
+    setResendSendImplementation(async () => {
       sendCount += 1;
-      return new Response(JSON.stringify({ id: `gmail_p5_${sendCount}` }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      return {
+        data: { id: `resend_p5_${sendCount}` },
+        error: null,
+        headers: null,
+      };
     });
 
     // 2026-12-10 20:00 UTC == 2026-12-11 01:30 IST (tests Asia/Kolkata date boundary!)

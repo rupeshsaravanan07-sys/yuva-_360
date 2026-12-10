@@ -1,8 +1,8 @@
 import { Prisma } from '@prisma/client';
-import { env, isGmailConfigured } from '../config/env';
+import { env, isResendConfigured } from '../config/env';
 import { prisma } from '../lib/prisma';
 import { renderTransactionalEmail, type EmailLayoutParams } from './emailTemplates';
-import { sendGmailMessage, type EmailAttachment } from './gmailService';
+import { sendResendEmail, type EmailAttachment } from './resendService';
 import { generateInvoicePdfBuffer } from './invoiceService';
 
 export interface DispatchEmailParams {
@@ -156,13 +156,13 @@ export async function dispatchEmailNotification(params: DispatchEmailParams) {
     return { skippedDuplicate: false, log: updated };
   }
 
-  if (!isGmailConfigured()) {
+  if (!isResendConfigured()) {
     const updated = await prisma.emailNotificationLog.update({
       where: { id: log.id },
       data: {
         deliveryStatus: 'PENDING',
         errorDetails:
-          'Awaiting Business Gmail API credentials (GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REFRESH_TOKEN, GMAIL_SENDER_EMAIL).',
+          'Awaiting Resend API credentials (RESEND_API_KEY, RESEND_FROM_EMAIL).',
         lastAttemptAt: new Date(),
       },
     });
@@ -187,7 +187,7 @@ export async function dispatchEmailNotification(params: DispatchEmailParams) {
   }
 
   const rendered = renderTransactionalEmail(params.layout);
-  const sendRes = await sendGmailMessage({
+  const sendRes = await sendResendEmail({
     to: cleanEmail,
     subject: params.subject,
     html: rendered.html,
@@ -200,6 +200,7 @@ export async function dispatchEmailNotification(params: DispatchEmailParams) {
       where: { id: log.id },
       data: {
         deliveryStatus: 'SENT',
+        // Reuses existing `gmailMessageId` column as a provider-neutral provider message ID (stores Resend email ID).
         gmailMessageId: sendRes.messageId,
         hasAttachment: attachments.length > 0,
         errorDetails: attachNoteError,
@@ -214,7 +215,7 @@ export async function dispatchEmailNotification(params: DispatchEmailParams) {
     data: {
       deliveryStatus: 'FAILED',
       gmailMessageId: null,
-      errorDetails: sendRes.error || 'Gmail delivery failed.',
+      errorDetails: sendRes.error || 'Resend email delivery failed.',
       lastAttemptAt: new Date(),
     },
   });
@@ -266,7 +267,7 @@ export async function retryEmailNotificationLog(logId: string) {
     });
   }
 
-  if (!isGmailConfigured()) {
+  if (!isResendConfigured()) {
     return prisma.emailNotificationLog.update({
       where: { id: log.id },
       data: {
@@ -275,7 +276,7 @@ export async function retryEmailNotificationLog(logId: string) {
         attemptCount: { increment: 1 },
         lastAttemptAt: new Date(),
         errorDetails:
-          'Business Gmail API credentials are not configured in environment variables.',
+          'Resend API credentials are not configured in environment variables.',
       },
     });
   }
@@ -308,7 +309,7 @@ export async function retryEmailNotificationLog(logId: string) {
   }
 
   const rendered = renderTransactionalEmail(layout);
-  const sendRes = await sendGmailMessage({
+  const sendRes = await sendResendEmail({
     to: recipientEmail,
     subject: log.subject,
     html: rendered.html,
@@ -322,6 +323,7 @@ export async function retryEmailNotificationLog(logId: string) {
       ? {
           recipientEmail,
           deliveryStatus: 'SENT',
+          // Reuses existing `gmailMessageId` column as a provider-neutral provider message ID (stores Resend email ID).
           gmailMessageId: sendRes.messageId,
           hasAttachment: attachments.length > 0,
           errorDetails: null,
@@ -331,7 +333,7 @@ export async function retryEmailNotificationLog(logId: string) {
           recipientEmail,
           deliveryStatus: 'FAILED',
           gmailMessageId: null,
-          errorDetails: sendRes.error || 'Gmail retry failed.',
+          errorDetails: sendRes.error || 'Resend retry failed.',
           lastAttemptAt: new Date(),
         },
   });

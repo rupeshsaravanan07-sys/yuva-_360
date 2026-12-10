@@ -106,7 +106,7 @@ async function runPreflight() {
     });
   }
 
-  // 4. Google OAuth & Business Gmail API Credentials
+  // 4. Google OAuth & Resend Transactional Email Credentials
   const googleClientId = process.env.GOOGLE_CLIENT_ID?.trim() || '';
   const googleClientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim() || '';
   results.push({
@@ -118,21 +118,16 @@ async function runPreflight() {
         : 'Missing GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET',
   });
 
-  const gmailId = process.env.GMAIL_CLIENT_ID?.trim() || '';
-  const gmailSecret = process.env.GMAIL_CLIENT_SECRET?.trim() || '';
-  const gmailRefresh = process.env.GMAIL_REFRESH_TOKEN?.trim() || '';
-  const gmailSender = process.env.GMAIL_SENDER_EMAIL?.trim() || '';
+  const resendApiKey = process.env.RESEND_API_KEY?.trim() || '';
+  const resendFromEmail = process.env.RESEND_FROM_EMAIL?.trim() || '';
   const ownerEmail = process.env.BUSINESS_OWNER_EMAIL?.trim() || '';
   results.push({
-    area: 'Business Gmail API Notifications',
-    status:
-      gmailId && gmailSecret && gmailRefresh && gmailSender && ownerEmail
-        ? 'PASS'
-        : 'PENDING',
+    area: 'Resend Transactional Email',
+    status: resendApiKey && resendFromEmail && ownerEmail ? 'PASS' : 'PENDING',
     detail:
-      gmailId && gmailSecret && gmailRefresh && gmailSender && ownerEmail
-        ? `Configured sender ${gmailSender} & owner ${ownerEmail}`
-        : 'Missing GMAIL_* / BUSINESS_OWNER_EMAIL credentials',
+      resendApiKey && resendFromEmail && ownerEmail
+        ? `Configured sender ${resendFromEmail} & owner ${ownerEmail}`
+        : 'Missing RESEND_API_KEY / RESEND_FROM_EMAIL / BUSINESS_OWNER_EMAIL credentials',
   });
 
   // 5. Return Policy & Build Artifacts

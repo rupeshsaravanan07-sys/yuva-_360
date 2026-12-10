@@ -2,7 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
-import { env, isGmailConfigured } from '../config/env';
+import { env, isResendConfigured } from '../config/env';
 import { prisma } from '../lib/prisma';
 import { requireAdminAuth } from '../middleware/auth';
 import { validateBody } from '../middleware/validate';
@@ -693,8 +693,9 @@ router.get('/email-logs', async (_req, res) => {
   ]);
   res.json({
     logs,
-    gmailConfigured: isGmailConfigured(),
-    senderEmail: env.gmailSenderEmail || null,
+    emailConfigured: isResendConfigured(),
+    resendConfigured: isResendConfigured(),
+    senderEmail: env.resendFromEmail || null,
     ownerEmailConfigured: Boolean(env.businessOwnerEmail),
     legacyWhatsappLogCount,
     scheduler: getReminderSchedulerStatus(),

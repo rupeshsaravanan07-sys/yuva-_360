@@ -4,17 +4,17 @@ import bcrypt from 'bcryptjs';
 import { createApp } from '../src/app';
 import { env } from '../src/config/env';
 import { prisma } from '../src/lib/prisma';
+import type { CreateEmailOptions } from 'resend';
 import {
-  resetGmailRuntimeState,
-  setGmailAccessTokenProvider,
-  setGmailFetchImplementation,
-} from '../src/services/gmailService';
+  resetResendRuntimeState,
+  setResendSendImplementation,
+} from '../src/services/resendService';
 import { dispatchEmailNotification } from '../src/services/notificationService';
 import { seedBaseData } from '../../prisma/seed';
 
 const app = createApp();
 
-describe('Phase 6 — Gmail API Notifications, Token Refresh, Retry, Delivery Team & PDF Invoices', () => {
+describe('Phase 6 — Resend Email Notifications, Key Redaction, Retry, Delivery Team & PDF Invoices', () => {
   const adminEmail = `admin.p6.${Date.now()}@example.com`;
   const staffEmail = `staff.p6.${Date.now()}@example.com`;
   const cust1Email = `cust1.p6.${Date.now()}@example.com`;
@@ -33,10 +33,8 @@ describe('Phase 6 — Gmail API Notifications, Token Refresh, Retry, Delivery Te
   let variantId = '';
   let orderId = '';
 
-  const origGmailId = env.gmailClientId;
-  const origGmailSecret = env.gmailClientSecret;
-  const origGmailRefresh = env.gmailRefreshToken;
-  const origGmailSender = env.gmailSenderEmail;
+  const origResendKey = env.resendApiKey;
+  const origResendFrom = env.resendFromEmail;
   const origOwnerEmail = env.businessOwnerEmail;
 
   beforeAll(async () => {
@@ -129,11 +127,9 @@ describe('Phase 6 — Gmail API Notifications, Token Refresh, Retry, Delivery Te
   });
 
   afterEach(() => {
-    resetGmailRuntimeState();
-    env.gmailClientId = origGmailId;
-    env.gmailClientSecret = origGmailSecret;
-    env.gmailRefreshToken = origGmailRefresh;
-    env.gmailSenderEmail = origGmailSender;
+    resetResendRuntimeState();
+    env.resendApiKey = origResendKey;
+    env.resendFromEmail = origResendFrom;
     env.businessOwnerEmail = origOwnerEmail;
   });
 
@@ -156,12 +152,10 @@ describe('Phase 6 — Gmail API Notifications, Token Refresh, Retry, Delivery Te
     await prisma.$disconnect();
   });
 
-  it('logs unconfigured, expired token refresh, revoked OAuth, retry, and duplicate email idempotency honestly', async () => {
-    // 1. Unconfigured Gmail stays PENDING (never falsely SENT)
-    env.gmailClientId = '';
-    env.gmailClientSecret = '';
-    env.gmailRefreshToken = '';
-    env.gmailSenderEmail = '';
+  it('logs unconfigured, Resend API failure/redaction, retry, and duplicate email idempotency honestly', async () => {
+    // 1. Unconfigured Resend stays PENDING (never falsely SENT)
+    env.resendApiKey = '';
+    env.resendFromEmail = '';
     const unconf = await dispatchEmailNotification({
       recipientEmail: cust1Email,
       recipientRole: 'CUSTOMER',
@@ -178,64 +172,56 @@ describe('Phase 6 — Gmail API Notifications, Token Refresh, Retry, Delivery Te
     expect(unconf.log.gmailMessageId).toBeNull();
     await prisma.emailNotificationLog.delete({ where: { id: unconf.log.id } });
 
-    // Configure Gmail credentials
-    env.gmailClientId = 'gmail-client-id-p6';
-    env.gmailClientSecret = 'gmail-client-secret-p6';
-    env.gmailRefreshToken = '1//mock-refresh-token-p6';
-    env.gmailSenderEmail = 'orders.yuva360@gmail.com';
-    env.businessOwnerEmail = 'owner.yuva360@gmail.com';
+    // Configure Resend credentials
+    env.resendApiKey = 're_test_p6_key_999';
+    env.resendFromEmail = 'orders@yuva360.in';
+    env.businessOwnerEmail = 'owner@yuva360.in';
 
-    // 2. Revoked OAuth refresh token logs FAILED cleanly without exposing secret/token
-    setGmailAccessTokenProvider(async () => {
-      throw new Error('invalid_grant: Token has been expired or revoked. GOCSPX-secret-should-redact');
-    });
-    const revokedRes = await dispatchEmailNotification({
+    // 2. Resend error / rejected key logs FAILED cleanly without exposing secret/key
+    setResendSendImplementation(async () => ({
+      data: null,
+      error: {
+        name: 'validation_error',
+        statusCode: 403,
+        message: 'API key rejected: Bearer re_secret_should_redact',
+      },
+      headers: null,
+    }));
+    const failedRes = await dispatchEmailNotification({
       recipientEmail: cust1Email,
       recipientRole: 'CUSTOMER',
-      notificationType: 'TEST_REVOKED',
-      subject: 'Revoked OAuth Test',
+      notificationType: 'TEST_RESEND_ERROR',
+      subject: 'Failed Resend Test',
       layout: {
-        title: 'Revoked Test',
+        title: 'Failed Test',
         statusBadge: 'Test',
         recipientName: 'Customer',
-        intro: 'Testing revoked OAuth.',
+        intro: 'Testing Resend error handling and redaction.',
       },
     });
-    expect(revokedRes.log.deliveryStatus).toBe('FAILED');
-    expect(revokedRes.log.errorDetails).toContain('revoked');
-    expect(revokedRes.log.errorDetails).not.toContain('GOCSPX-secret-should-redact');
+    expect(failedRes.log.deliveryStatus).toBe('FAILED');
+    expect(failedRes.log.errorDetails).toContain('rejected');
+    expect(failedRes.log.errorDetails).not.toContain('re_secret_should_redact');
 
-    // 3. Admin retry after token restored & HTTP 401 triggers refresh retry -> succeeds as SENT
-    let tokenCalls = 0;
-    setGmailAccessTokenProvider(async (forceRefresh) => {
-      tokenCalls += 1;
-      return forceRefresh ? 'fresh_access_token_2' : 'stale_access_token_1';
-    });
-    let fetchCalls = 0;
-    setGmailFetchImplementation(async (_url, init) => {
-      fetchCalls += 1;
-      const auth = new Headers(init?.headers).get('Authorization');
-      if (auth === 'Bearer stale_access_token_1') {
-        return new Response(JSON.stringify({ error: { message: 'Invalid Credentials' } }), {
-          status: 401,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-      return new Response(JSON.stringify({ id: 'gmail_msg_retry_ok' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
+    // 3. Admin retry after transient error resolves -> succeeds as SENT
+    let sendCalls = 0;
+    setResendSendImplementation(async () => {
+      sendCalls += 1;
+      return {
+        data: { id: 're_msg_retry_ok' },
+        error: null,
+        headers: null,
+      };
     });
 
     const retryRes = await request(app)
-      .post(`/api/admin/email-logs/${revokedRes.log.id}/retry`)
+      .post(`/api/admin/email-logs/${failedRes.log.id}/retry`)
       .set('Authorization', `Bearer ${adminToken}`);
     expect(retryRes.status).toBe(200);
     expect(retryRes.body.log.deliveryStatus).toBe('SENT');
-    expect(retryRes.body.log.gmailMessageId).toBe('gmail_msg_retry_ok');
-    expect(tokenCalls).toBe(2);
-    expect(fetchCalls).toBe(2);
-    await prisma.emailNotificationLog.delete({ where: { id: revokedRes.log.id } });
+    expect(retryRes.body.log.gmailMessageId).toBe('re_msg_retry_ok');
+    expect(sendCalls).toBe(1);
+    await prisma.emailNotificationLog.delete({ where: { id: failedRes.log.id } });
 
     // 4. Duplicate idempotencyKey sends once and skips replay cleanly
     const dedupeKey = `TEST_DEDUPE_${Date.now()}`;
@@ -270,26 +256,21 @@ describe('Phase 6 — Gmail API Notifications, Token Refresh, Retry, Delivery Te
     await prisma.emailNotificationLog.delete({ where: { id: first.log.id } });
   });
 
-  it('sends Gmail notifications with PDF invoice attachment, records status history, supports delivery staff updates, and serves PDF downloads', async () => {
-    const sentPayloads: Array<{ url: string; rawDecoded: string }> = [];
-    env.gmailClientId = 'gmail-client-id-live-test';
-    env.gmailClientSecret = 'gmail-client-secret-live-test';
-    env.gmailRefreshToken = '1//refresh-live-test';
-    env.gmailSenderEmail = 'orders.yuva360@gmail.com';
-    env.businessOwnerEmail = 'owner.yuva360@gmail.com';
+  it('sends Resend notifications with PDF invoice attachment, records status history, supports delivery staff updates, and serves PDF downloads', async () => {
+    const sentPayloads: CreateEmailOptions[] = [];
+    env.resendApiKey = 're_test_p6_live_key';
+    env.resendFromEmail = 'orders@yuva360.in';
+    env.businessOwnerEmail = 'owner@yuva360.in';
 
     let msgCounter = 0;
-    setGmailAccessTokenProvider(async () => 'access_token_live_test');
-    setGmailFetchImplementation(async (input, init) => {
+    setResendSendImplementation(async (payload) => {
       msgCounter += 1;
-      const body = JSON.parse(String(init?.body || '{}')) as { raw: string };
-      const b64 = body.raw.replace(/-/g, '+').replace(/_/g, '/');
-      const rawDecoded = Buffer.from(b64, 'base64').toString('utf8');
-      sentPayloads.push({ url: String(input), rawDecoded });
-      return new Response(JSON.stringify({ id: `gmail_p6_${msgCounter}` }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      sentPayloads.push(payload);
+      return {
+        data: { id: `resend_p6_${msgCounter}` },
+        error: null,
+        headers: null,
+      };
     });
 
     await request(app)
@@ -312,7 +293,8 @@ describe('Phase 6 — Gmail API Notifications, Token Refresh, Retry, Delivery Te
     );
     expect(custConfLog?.deliveryStatus).toBe('SENT');
     expect(custConfLog?.hasAttachment).toBe(true);
-    expect(sentPayloads[0].rawDecoded).toContain('application/pdf');
+    expect(sentPayloads[0]?.attachments?.[0]?.contentType).toBe('application/pdf');
+    expect(Buffer.isBuffer(sentPayloads[0]?.attachments?.[0]?.content)).toBe(true);
     expect(
       logsAfterOrder.some(
         (l) => l.notificationType === 'COD_ORDER_OWNER' && l.recipientRole === 'OWNER' && l.deliveryStatus === 'SENT',
@@ -418,7 +400,8 @@ describe('Phase 6 — Gmail API Notifications, Token Refresh, Retry, Delivery Te
       .get('/api/admin/email-logs')
       .set('Authorization', `Bearer ${adminToken}`);
     expect(adminLogsRes.status).toBe(200);
-    expect(adminLogsRes.body.gmailConfigured).toBe(true);
+    expect(adminLogsRes.body.emailConfigured).toBe(true);
+    expect(adminLogsRes.body.resendConfigured).toBe(true);
     expect(adminLogsRes.body.logs.length).toBeGreaterThan(0);
 
     // Clean up any post-delivery stock alert created for this test inventory

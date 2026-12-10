@@ -37,13 +37,9 @@ services:
         sync: false
       - key: GOOGLE_CALLBACK_URL
         sync: false
-      - key: GMAIL_CLIENT_ID
+      - key: RESEND_API_KEY
         sync: false
-      - key: GMAIL_CLIENT_SECRET
-        sync: false
-      - key: GMAIL_REFRESH_TOKEN
-        sync: false
-      - key: GMAIL_SENDER_EMAIL
+      - key: RESEND_FROM_EMAIL
         sync: false
       - key: BUSINESS_OWNER_EMAIL
         sync: false

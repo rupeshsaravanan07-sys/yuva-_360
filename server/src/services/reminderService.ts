@@ -26,7 +26,7 @@ function addDaysUtcNoon(dateKeyIst: string, days: number): string {
 /**
  * Finds orders whose expectedDeliveryDate (evaluated in Asia/Kolkata timezone)
  * is tomorrow (1-day-before reminder) or today (delivery-day reminder),
- * and dispatches Gmail notifications to customer and business owner.
+ * and dispatches transactional email notifications (via Resend) to customer and business owner.
  *
  * Excludes CANCELLED, DELIVERED, RETURNED, and REFUNDED orders,
  * handles expectedDeliveryDate changes cleanly, and guarantees idempotency per target IST date.

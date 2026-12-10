@@ -82,6 +82,7 @@ interface EmailLogRow {
   notificationType: string;
   subject: string;
   deliveryStatus: string;
+  // `gmailMessageId` is reused as the provider-neutral message ID column (stores Resend email ID).
   gmailMessageId: string | null;
   attemptCount: number;
   errorDetails: string | null;
@@ -127,8 +128,8 @@ export const AdminDashboardPage: React.FC = () => {
   const [deliveryStaff, setDeliveryStaff] = useState<DeliveryStaffSummary[]>([]);
   const [deliveryAssignments, setDeliveryAssignments] = useState<DeliveryAssignmentRow[]>([]);
   const [emailLogs, setEmailLogs] = useState<EmailLogRow[]>([]);
-  const [gmailConfigured, setGmailConfigured] = useState(false);
-  const [gmailSenderEmail, setGmailSenderEmail] = useState<string | null>(null);
+  const [emailConfigured, setEmailConfigured] = useState(false);
+  const [senderEmail, setSenderEmail] = useState<string | null>(null);
   const [ownerEmailConfigured, setOwnerEmailConfigured] = useState(false);
   const [legacyWaCount, setLegacyWaCount] = useState(0);
   const [emailScheduler, setEmailScheduler] = useState<{
@@ -177,8 +178,8 @@ export const AdminDashboardPage: React.FC = () => {
     if (emailRes.ok) {
       const emailData = await emailRes.json();
       setEmailLogs(emailData.logs ?? []);
-      setGmailConfigured(Boolean(emailData.gmailConfigured));
-      setGmailSenderEmail(emailData.senderEmail || null);
+      setEmailConfigured(Boolean(emailData.resendConfigured ?? emailData.emailConfigured));
+      setSenderEmail(emailData.senderEmail || null);
       setOwnerEmailConfigured(Boolean(emailData.ownerEmailConfigured));
       setLegacyWaCount(Number(emailData.legacyWhatsappLogCount || 0));
       setEmailScheduler(emailData.scheduler ?? null);
@@ -623,13 +624,13 @@ export const AdminDashboardPage: React.FC = () => {
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-xl font-bold text-white">Gmail API Notifications &amp; Delivery Reminders</h2>
+                  <h2 className="text-xl font-bold text-white">Resend Email Notifications &amp; Delivery Reminders</h2>
                   <p className="text-xs text-zinc-400">
-                    Gmail Status:{' '}
-                    <span className={gmailConfigured ? 'font-semibold text-emerald-400' : 'font-semibold text-amber-400'}>
-                      {gmailConfigured
-                        ? `Configured (${gmailSenderEmail})`
-                        : 'Awaiting GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REFRESH_TOKEN & GMAIL_SENDER_EMAIL'}
+                    Email Provider Status:{' '}
+                    <span className={emailConfigured ? 'font-semibold text-emerald-400' : 'font-semibold text-amber-400'}>
+                      {emailConfigured
+                        ? `Resend Configured (${senderEmail})`
+                        : 'Awaiting RESEND_API_KEY & RESEND_FROM_EMAIL'}
                     </span>
                     {' · '}Owner Email:{' '}
                     <span className={ownerEmailConfigured ? 'text-emerald-300' : 'text-amber-300'}>
@@ -671,7 +672,7 @@ export const AdminDashboardPage: React.FC = () => {
                       <th className="px-4 py-3">Role / Recipient</th>
                       <th className="px-4 py-3">Type / Subject</th>
                       <th className="px-4 py-3">Status</th>
-                      <th className="px-4 py-3">Details / Gmail ID</th>
+                      <th className="px-4 py-3">Details / Provider ID</th>
                       <th className="px-4 py-3 text-right">Action</th>
                     </tr>
                   </thead>
