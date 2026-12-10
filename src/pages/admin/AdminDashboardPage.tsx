@@ -48,6 +48,8 @@ interface DashboardData {
     lowStockCount: number;
     outOfStockCount: number;
     pendingReturnRequests: number;
+    excludedTestOrders?: number;
+    unclassifiedOrders?: number;
   };
   alerts: {
     lowStock: Array<{ inventoryId: string; productName: string; variantLabel: string; available: number }>;
@@ -63,6 +65,8 @@ interface ReportsData {
   categorySales: Array<{ category: string; qty: number; revenue: number }>;
   bestSellingProducts: Array<{ productId: string; name: string; qty: number; revenue: number }>;
   paymentMethodBreakdown: Array<{ method: string; count: number; amount: number }>;
+  excludedTestOrders?: number;
+  unclassifiedOrders?: number;
 }
 
 interface CustomerRow {
@@ -448,8 +452,24 @@ export const AdminDashboardPage: React.FC = () => {
             <div className="space-y-8">
               <div>
                 <h1 className="text-2xl font-bold text-white">Store Overview</h1>
-                <p className="text-xs text-zinc-400">Live database metrics across orders, sales, inventory, and returns.</p>
+                <p className="text-xs text-zinc-400">
+                  Live Razorpay &amp; COD metrics across orders, sales, inventory, and returns.
+                  {(dashboard.overview.excludedTestOrders ?? 0) > 0 && (
+                    <span className="ml-1 text-zinc-500">
+                      ({dashboard.overview.excludedTestOrders} Razorpay Test order(s) excluded; still accessible in Orders.)
+                    </span>
+                  )}
+                </p>
               </div>
+
+              {(dashboard.overview.unclassifiedOrders ?? 0) > 0 && (
+                <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+                  <div className="flex items-center gap-2 font-semibold">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    {dashboard.overview.unclassifiedOrders} order(s) have missing, invalid, or conflicting Razorpay payment mode and were held out of Live metrics instead of being silently counted.
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
                 {[
@@ -521,7 +541,25 @@ export const AdminDashboardPage: React.FC = () => {
 
           {tab === 'reports' && reports && (
             <div className="space-y-6">
-              <h2 className="text-xl font-bold text-white">Sales & Revenue Reports</h2>
+              <div>
+                <h2 className="text-xl font-bold text-white">Sales & Revenue Reports</h2>
+                <p className="text-xs text-zinc-400">
+                  Includes Razorpay Live and COD orders only.
+                  {(reports.excludedTestOrders ?? 0) > 0 && (
+                    <span className="ml-1 text-zinc-500">
+                      ({reports.excludedTestOrders} Razorpay Test order(s) excluded.)
+                    </span>
+                  )}
+                </p>
+              </div>
+              {(reports.unclassifiedOrders ?? 0) > 0 && (
+                <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+                  <div className="flex items-center gap-2 font-semibold">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    {reports.unclassifiedOrders} order(s) have missing, invalid, or conflicting Razorpay payment mode and were held out of Sales &amp; Revenue Reports instead of being silently counted.
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
                 <div className="rounded-2xl border border-white/10 bg-[#0e1017] p-5 text-xs">
                   <h3 className="font-bold text-white uppercase">Payment Method Breakdown</h3>

@@ -26,6 +26,11 @@ import {
   reconcileRazorpayOrderForAdmin,
   resolveRazorpayCancellation,
 } from './checkout';
+import {
+  classifyOrderForStoreOverview,
+  logUnclassifiedAdminMetricOrders,
+  partitionOrdersForAdminMetrics,
+} from '../services/adminDashboardFilter';
 
 const router = Router();
 router.use(requireAdminAuth(['SUPER_ADMIN', 'ADMIN']));
@@ -86,14 +91,25 @@ router.get('/dashboard', async (_req, res) => {
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
 
-  const [orders, inventories, pendingReturns] = await Promise.all([
+  const [allOrders, inventories, pendingReturnRows] = await Promise.all([
     prisma.order.findMany({
       select: {
         id: true,
+        orderNumber: true,
         status: true,
+        paymentMethod: true,
         paymentStatus: true,
         totalAmount: true,
         createdAt: true,
+        payments: {
+          orderBy: { createdAt: 'desc' },
+          select: {
+            method: true,
+            status: true,
+            razorpayMode: true,
+            createdAt: true,
+          },
+        },
       },
     }),
     prisma.inventory.findMany({
@@ -102,8 +118,40 @@ router.get('/dashboard', async (_req, res) => {
         variant: { select: { label: true } },
       },
     }),
-    prisma.returnRequest.count({ where: { status: 'PENDING' } }),
+    prisma.returnRequest.findMany({
+      where: { status: 'PENDING' },
+      select: {
+        id: true,
+        order: {
+          select: {
+            id: true,
+            orderNumber: true,
+            paymentMethod: true,
+            payments: {
+              orderBy: { createdAt: 'desc' },
+              select: {
+                method: true,
+                status: true,
+                razorpayMode: true,
+                createdAt: true,
+              },
+            },
+          },
+        },
+      },
+    }),
   ]);
+
+  const {
+    included: orders,
+    excludedTestOrders,
+    unclassifiedOrders,
+  } = partitionOrdersForAdminMetrics(allOrders);
+  logUnclassifiedAdminMetricOrders('dashboard', unclassifiedOrders);
+
+  const pendingReturns = pendingReturnRows.filter(
+    (ret) => classifyOrderForStoreOverview(ret.order) === 'INCLUDE',
+  ).length;
 
   const activeSalesOrders = orders.filter(
     (o) =>
@@ -140,6 +188,8 @@ router.get('/dashboard', async (_req, res) => {
       lowStockCount: lowStockProducts.length,
       outOfStockCount: outOfStockProducts.length,
       pendingReturnRequests: pendingReturns,
+      excludedTestOrders: excludedTestOrders.length,
+      unclassifiedOrders: unclassifiedOrders.length,
     },
     alerts: {
       lowStock: lowStockProducts.map((i) => ({
@@ -727,12 +777,21 @@ router.get('/whatsapp-logs', async (_req, res) => {
 
 // GET /api/admin/reports
 router.get('/reports', async (_req, res) => {
-  const orders = await prisma.order.findMany({
+  const rawOrders = await prisma.order.findMany({
     where: {
       status: { not: 'CANCELLED' },
       paymentStatus: { notIn: ['FAILED', 'CANCELLED'] },
     },
     include: {
+      payments: {
+        orderBy: { createdAt: 'desc' },
+        select: {
+          method: true,
+          status: true,
+          razorpayMode: true,
+          createdAt: true,
+        },
+      },
       items: {
         include: {
           product: { include: { category: { select: { name: true } } } },
@@ -741,6 +800,13 @@ router.get('/reports', async (_req, res) => {
     },
     orderBy: { createdAt: 'asc' },
   });
+
+  const {
+    included: orders,
+    excludedTestOrders,
+    unclassifiedOrders,
+  } = partitionOrdersForAdminMetrics(rawOrders);
+  logUnclassifiedAdminMetricOrders('reports', unclassifiedOrders);
 
   const dailyMap = new Map<string, { date: string; orders: number; sales: number }>();
   const weeklyMap = new Map<string, { week: string; orders: number; sales: number }>();
@@ -813,6 +879,8 @@ router.get('/reports', async (_req, res) => {
     categorySales: Array.from(categoryMap.values()).sort((a, b) => b.revenue - a.revenue),
     bestSellingProducts,
     paymentMethodBreakdown: Array.from(paymentMap.values()),
+    excludedTestOrders: excludedTestOrders.length,
+    unclassifiedOrders: unclassifiedOrders.length,
   });
 });
 
