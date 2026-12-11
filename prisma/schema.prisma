@@ -597,3 +597,11 @@ model ReturnPolicy {
   policySummary         String   @default("Return, refund, and exchange requests are subject to administrator-configured store policy.")
   updatedAt             DateTime @updatedAt
 }
+
+// 24. Admin-configurable Store Payment Settings (singleton row "default")
+model StorePaymentSettings {
+  id             String   @id @default("default")
+  codEnabled     Boolean  @default(true)
+  updatedByEmail String?
+  updatedAt      DateTime @updatedAt
+}

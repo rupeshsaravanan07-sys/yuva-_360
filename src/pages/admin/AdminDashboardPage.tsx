@@ -14,6 +14,7 @@ import {
   Mail,
   RotateCcw,
   Clock,
+  CreditCard,
 } from 'lucide-react';
 import { formatINR } from '../../utils/format';
 import { BrandLogo } from '../../components/BrandLogo';
@@ -31,6 +32,7 @@ type AdminTab =
   | 'delivery'
   | 'returns'
   | 'notifications'
+  | 'payment-settings'
   | 'reports'
   | 'customers';
 
@@ -115,6 +117,13 @@ interface DeliveryAssignmentRow {
   };
 }
 
+interface PaymentSettingsState {
+  id: string;
+  codEnabled: boolean;
+  updatedByEmail: string | null;
+  updatedAt: string | null;
+}
+
 export const AdminDashboardPage: React.FC = () => {
   const navigate = useNavigate();
   const [admin, setAdmin] = useState<{ id: string; email: string; fullName: string; role: string } | null>(null);
@@ -145,6 +154,13 @@ export const AdminDashboardPage: React.FC = () => {
   const [emailStatusMsg, setEmailStatusMsg] = useState<string | null>(null);
   const [returnPolicy, setReturnPolicy] = useState<ReturnPolicyData | null>(null);
   const [returnRows, setReturnRows] = useState<AdminReturnRow[]>([]);
+  const [paymentSettings, setPaymentSettings] = useState<PaymentSettingsState | null>(null);
+  const [paymentSettingsLoadError, setPaymentSettingsLoadError] = useState<string | null>(null);
+  const [savingPaymentSettings, setSavingPaymentSettings] = useState(false);
+  const [paymentSettingsFeedback, setPaymentSettingsFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   const loadAll = useCallback(async (role?: string) => {
     if (role === 'DELIVERY_STAFF') {
@@ -155,21 +171,35 @@ export const AdminDashboardPage: React.FC = () => {
       return;
     }
 
-    const [dRes, pRes, cRes, iRes, oRes, pinRes, rRes, cuRes, emailRes, polRes, retRes, staffRes] =
-      await Promise.all([
-        fetch('/api/admin/dashboard', { credentials: 'include' }),
-        fetch('/api/admin/products', { credentials: 'include' }),
-        fetch('/api/admin/categories', { credentials: 'include' }),
-        fetch('/api/admin/inventory', { credentials: 'include' }),
-        fetch('/api/admin/orders', { credentials: 'include' }),
-        fetch('/api/admin/pincodes', { credentials: 'include' }),
-        fetch('/api/admin/reports', { credentials: 'include' }),
-        fetch('/api/admin/customers', { credentials: 'include' }),
-        fetch('/api/admin/email-logs', { credentials: 'include' }),
-        fetch('/api/admin/return-policy', { credentials: 'include' }),
-        fetch('/api/admin/returns', { credentials: 'include' }),
-        fetch('/api/admin/delivery-staff', { credentials: 'include' }),
-      ]);
+    const [
+      dRes,
+      pRes,
+      cRes,
+      iRes,
+      oRes,
+      pinRes,
+      rRes,
+      cuRes,
+      emailRes,
+      polRes,
+      retRes,
+      staffRes,
+      paySettingsRes,
+    ] = await Promise.all([
+      fetch('/api/admin/dashboard', { credentials: 'include' }),
+      fetch('/api/admin/products', { credentials: 'include' }),
+      fetch('/api/admin/categories', { credentials: 'include' }),
+      fetch('/api/admin/inventory', { credentials: 'include' }),
+      fetch('/api/admin/orders', { credentials: 'include' }),
+      fetch('/api/admin/pincodes', { credentials: 'include' }),
+      fetch('/api/admin/reports', { credentials: 'include' }),
+      fetch('/api/admin/customers', { credentials: 'include' }),
+      fetch('/api/admin/email-logs', { credentials: 'include' }),
+      fetch('/api/admin/return-policy', { credentials: 'include' }),
+      fetch('/api/admin/returns', { credentials: 'include' }),
+      fetch('/api/admin/delivery-staff', { credentials: 'include' }),
+      fetch('/api/admin/payment-settings', { credentials: 'include' }),
+    ]);
 
     if (dRes.ok) setDashboard(await dRes.json());
     if (pRes.ok) setProducts((await pRes.json()).products ?? []);
@@ -191,6 +221,14 @@ export const AdminDashboardPage: React.FC = () => {
     if (polRes.ok) setReturnPolicy((await polRes.json()).policy ?? null);
     if (retRes.ok) setReturnRows((await retRes.json()).returns ?? []);
     if (staffRes.ok) setDeliveryStaff((await staffRes.json()).staff ?? []);
+    if (paySettingsRes.ok) {
+      const psData = await paySettingsRes.json();
+      setPaymentSettings(psData.settings ?? null);
+      setPaymentSettingsLoadError(null);
+    } else {
+      setPaymentSettings(null);
+      setPaymentSettingsLoadError('Unable to load saved Cash on Delivery status from the server.');
+    }
   }, []);
 
   useEffect(() => {
@@ -223,6 +261,40 @@ export const AdminDashboardPage: React.FC = () => {
   const handleLogout = async () => {
     await fetch('/api/admin/auth/logout', { method: 'POST', credentials: 'include' });
     navigate('/admin/login');
+  };
+
+  const handleToggleCodSetting = async (nextCodEnabled: boolean) => {
+    setPaymentSettingsFeedback(null);
+    setSavingPaymentSettings(true);
+    try {
+      const res = await fetch('/api/admin/payment-settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ codEnabled: nextCodEnabled }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Unable to update Cash on Delivery setting.');
+      }
+      setPaymentSettings(data.settings);
+      setPaymentSettingsLoadError(null);
+      setPaymentSettingsFeedback({
+        type: 'success',
+        text:
+          data.message ||
+          (nextCodEnabled
+            ? 'Cash on Delivery has been enabled.'
+            : 'Cash on Delivery has been disabled.'),
+      });
+    } catch (err) {
+      setPaymentSettingsFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to save payment setting.',
+      });
+    } finally {
+      setSavingPaymentSettings(false);
+    }
   };
 
   const handleRetryLog = async (logId: string) => {
@@ -376,6 +448,7 @@ export const AdminDashboardPage: React.FC = () => {
     { id: 'delivery', label: 'PIN Rates', icon: Truck },
     { id: 'returns', label: 'Returns', icon: RotateCcw },
     { id: 'notifications', label: 'Email Logs', icon: Mail },
+    { id: 'payment-settings', label: 'Payment Settings', icon: CreditCard },
     { id: 'reports', label: 'Reports', icon: BarChart3 },
     { id: 'customers', label: 'Customers', icon: Users },
   ];
@@ -776,6 +849,93 @@ export const AdminDashboardPage: React.FC = () => {
                     )}
                   </tbody>
                 </table>
+              </div>
+            </div>
+          )}
+
+          {tab === 'payment-settings' && (
+            <div className="space-y-6">
+              <div>
+                <h2 className="text-xl font-bold text-white">Payment Settings</h2>
+                <p className="mt-1 text-xs text-zinc-400">
+                  Control store-wide Cash on Delivery (COD) availability during customer checkout. Existing historical COD orders and online Razorpay payments remain unaffected.
+                </p>
+              </div>
+
+              {paymentSettingsLoadError && (
+                <div className="flex items-start gap-2.5 rounded-2xl border border-red-500/30 bg-red-500/10 p-4 text-xs text-red-200">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+                  <span>{paymentSettingsLoadError}</span>
+                </div>
+              )}
+
+              {paymentSettingsFeedback && (
+                <div
+                  role="status"
+                  className={`rounded-2xl border px-4 py-3 text-xs font-medium ${
+                    paymentSettingsFeedback.type === 'success'
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                      : 'border-red-500/40 bg-red-500/10 text-red-200'
+                  }`}
+                >
+                  {paymentSettingsFeedback.text}
+                </div>
+              )}
+
+              <div className="rounded-2xl border border-white/10 bg-[#0e1017] p-6">
+                <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <h3 className="text-base font-bold text-white">Cash on Delivery (COD)</h3>
+                      {paymentSettings ? (
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold tracking-wider uppercase ${
+                            paymentSettings.codEnabled
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-red-500/20 text-red-300'
+                          }`}
+                        >
+                          Saved Status: {paymentSettings.codEnabled ? 'Enabled' : 'Disabled'}
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-zinc-700/40 px-2.5 py-0.5 text-[10px] font-bold tracking-wider text-zinc-300 uppercase">
+                          Status Unavailable
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs leading-relaxed text-zinc-400">
+                      When disabled, customers cannot place new COD orders anywhere at checkout (while PIN-level COD settings are preserved for whenever COD is re-enabled).
+                    </p>
+                    {paymentSettings?.updatedAt && (
+                      <p className="text-[11px] text-zinc-500">
+                        Last updated {new Date(paymentSettings.updatedAt).toLocaleString('en-IN')}
+                        {paymentSettings.updatedByEmail ? ` by ${paymentSettings.updatedByEmail}` : ''}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={Boolean(paymentSettings?.codEnabled)}
+                      aria-label="Toggle Cash on Delivery"
+                      disabled={!paymentSettings || savingPaymentSettings}
+                      onClick={() => void handleToggleCodSetting(!paymentSettings?.codEnabled)}
+                      className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-extrabold tracking-wider uppercase transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                        paymentSettings?.codEnabled
+                          ? 'border border-red-500/40 bg-red-500/15 text-red-200 hover:bg-red-500/25'
+                          : 'bg-[#C8FF00] text-black hover:bg-[#d8ff4d]'
+                      }`}
+                    >
+                      {savingPaymentSettings
+                        ? 'Saving...'
+                        : paymentSettings?.codEnabled
+                          ? 'Disable COD'
+                          : 'Enable COD'}
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           )}

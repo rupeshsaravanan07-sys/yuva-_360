@@ -7,12 +7,12 @@ import { BrandLogo } from './BrandLogo';
 export const Footer: React.FC = () => {
   const { categories } = useCatalog();
   return (
-    <footer className="border-t border-white/10 bg-[#050507] pt-16 pb-10 text-zinc-400">
+    <footer className="border-t border-slate-300/12 bg-[#06070b] pt-16 pb-10 text-zinc-300">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         {/* Top Trust Strip */}
-        <div className="grid grid-cols-1 gap-6 border-b border-white/10 pb-12 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-6 border-b border-slate-300/12 pb-12 md:grid-cols-3">
           <div className="flex items-start gap-3.5">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/5 text-[#C8FF00]">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#C8FF00]/25 bg-[#C8FF00]/10 text-[#C8FF00]">
               <Truck className="h-4 w-4" />
             </div>
             <div>
@@ -23,7 +23,7 @@ export const Footer: React.FC = () => {
             </div>
           </div>
           <div className="flex items-start gap-3.5">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/5 text-[#C8FF00]">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#C8FF00]/25 bg-[#C8FF00]/10 text-[#C8FF00]">
               <ShieldCheck className="h-4 w-4" />
             </div>
             <div>
@@ -34,7 +34,7 @@ export const Footer: React.FC = () => {
             </div>
           </div>
           <div className="flex items-start gap-3.5">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/5 text-[#C8FF00]">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#C8FF00]/25 bg-[#C8FF00]/10 text-[#C8FF00]">
               <RefreshCw className="h-4 w-4" />
             </div>
             <div>
@@ -96,10 +96,10 @@ export const Footer: React.FC = () => {
                 </Link>
               </li>
               <li>
-                <span className="text-zinc-500">Tamil Nadu Shipping Policy</span>
+                <span className="text-zinc-400">Tamil Nadu Shipping Policy</span>
               </li>
               <li>
-                <span className="text-zinc-500">Returns, Refunds & Exchange Policy</span>
+                <span className="text-zinc-400">Returns, Refunds & Exchange Policy</span>
               </li>
             </ul>
           </div>
@@ -125,7 +125,7 @@ export const Footer: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex flex-col items-center justify-between gap-4 border-t border-white/10 pt-8 text-xs text-zinc-500 sm:flex-row">
+        <div className="flex flex-col items-center justify-between gap-4 border-t border-slate-300/12 pt-8 text-xs text-zinc-400 sm:flex-row">
           <p>© {new Date().getFullYear()} Yuva360 Sports Club. All rights reserved.</p>
           <p className="font-mono-label text-[11px] tracking-widest uppercase">
             Yuva360 Sports Club · Tamil Nadu Exclusive Delivery

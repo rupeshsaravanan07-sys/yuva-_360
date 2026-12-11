@@ -44,7 +44,7 @@ export const ProductDetailPage: React.FC = () => {
 
   if (!product) {
     return (
-      <div className="min-h-screen bg-[#050507] pt-32 pb-24">
+      <div className="min-h-screen bg-[#06070b] pt-32 pb-24">
         <div className="mx-auto max-w-2xl px-4 text-center sm:px-6">
           <div className="arena-card rounded-3xl p-12">
             <span className="font-mono-label text-xs tracking-[0.2em] text-[#C8FF00] uppercase">
@@ -93,7 +93,7 @@ export const ProductDetailPage: React.FC = () => {
   ).slice(0, 3);
 
   return (
-    <div className="min-h-screen bg-[#050507] pt-28 pb-24">
+    <div className="min-h-screen bg-[#06070b] pt-28 pb-24">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         {/* Breadcrumb */}
         <div className="mb-8 flex flex-wrap items-center justify-between gap-4">

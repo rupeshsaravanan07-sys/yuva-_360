@@ -58,6 +58,7 @@ interface QuotePreview {
     deliveryCharge: number;
     taxAmount: number;
     totalAmount: number;
+    globalCodEnabled?: boolean;
     codEligible: boolean;
     expectedDeliveryDate: string;
   };
@@ -81,7 +82,9 @@ export const CheckoutPage: React.FC = () => {
   const [selectedAddressId, setSelectedAddressId] = useState<string>('');
   const [quote, setQuote] = useState<QuotePreview | null>(null);
   const [quoteError, setQuoteError] = useState<string | null>(null);
-  const [paymentMethod, setPaymentMethod] = useState<'RAZORPAY' | 'COD'>('COD');
+  const [paymentMethod, setPaymentMethod] = useState<'RAZORPAY' | 'COD'>('RAZORPAY');
+  const [codEnabled, setCodEnabled] = useState(false);
+  const [codConfigLoaded, setCodConfigLoaded] = useState(false);
   const [razorpayConfigured, setRazorpayConfigured] = useState(false);
   const [razorpayMode, setRazorpayMode] = useState<'test' | 'live' | 'unconfigured'>(
     'unconfigured',
@@ -117,13 +120,24 @@ export const CheckoutPage: React.FC = () => {
       ]);
       if (cfgRes.ok) {
         const cfg = await cfgRes.json();
-        setRazorpayConfigured(Boolean(cfg.razorpayConfigured));
+        const rzpOk = Boolean(cfg.razorpayConfigured);
+        const codOk = cfg.codEnabled === true;
+        setRazorpayConfigured(rzpOk);
+        setCodEnabled(codOk);
+        setCodConfigLoaded(true);
         setRazorpayMode(
-          cfg.razorpayConfigured && (cfg.razorpayMode === 'test' || cfg.razorpayMode === 'live')
+          rzpOk && (cfg.razorpayMode === 'test' || cfg.razorpayMode === 'live')
             ? cfg.razorpayMode
             : 'unconfigured',
         );
-        if (cfg.razorpayConfigured) setPaymentMethod('RAZORPAY');
+        if (rzpOk) {
+          setPaymentMethod('RAZORPAY');
+        } else if (codOk) {
+          setPaymentMethod('COD');
+        }
+      } else {
+        setCodEnabled(false);
+        setCodConfigLoaded(true);
       }
       if (addrRes.ok) {
         const data = await addrRes.json();
@@ -166,6 +180,10 @@ export const CheckoutPage: React.FC = () => {
           return;
         }
         setQuote(data);
+        if (typeof data.breakdown?.globalCodEnabled === 'boolean') {
+          setCodEnabled(data.breakdown.globalCodEnabled);
+          setCodConfigLoaded(true);
+        }
         if (!data.breakdown.codEligible && razorpayConfigured) {
           setPaymentMethod('RAZORPAY');
         }
@@ -247,6 +265,13 @@ export const CheckoutPage: React.FC = () => {
 
     try {
       if (paymentMethod === 'COD') {
+        if (!codEnabled || !quote.breakdown.codEligible) {
+          throw new Error(
+            !codEnabled
+              ? 'Cash on Delivery is currently disabled by the store administrator.'
+              : 'Cash on Delivery is unavailable for this order.',
+          );
+        }
         if (pendingRazorpayOrder) {
           idempotencyKeyRef.current = createIdempotencyKey();
           setPendingRazorpayOrder(null);
@@ -262,6 +287,10 @@ export const CheckoutPage: React.FC = () => {
         });
         const data = await res.json();
         if (!res.ok) {
+          if (data.code === 'COD_DISABLED') {
+            setCodEnabled(false);
+            if (razorpayConfigured) setPaymentMethod('RAZORPAY');
+          }
           throw new Error(data.error || 'COD order could not be placed.');
         }
         clearCart();
@@ -385,7 +414,7 @@ export const CheckoutPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#050507] pt-28 pb-24">
+    <div className="min-h-screen bg-[#06070b] pt-28 pb-24">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="border-b border-white/10 pb-6">
           <Link
@@ -514,22 +543,26 @@ export const CheckoutPage: React.FC = () => {
 
                 <button
                   type="button"
-                  disabled={Boolean(quote && !quote.breakdown.codEligible)}
+                  disabled={!codConfigLoaded || !codEnabled || Boolean(quote && !quote.breakdown.codEligible)}
                   onClick={() => setPaymentMethod('COD')}
                   className={`flex w-full items-start justify-between gap-4 rounded-2xl border p-4 text-left transition ${
-                    paymentMethod === 'COD'
+                    paymentMethod === 'COD' && codEnabled
                       ? 'border-[#C8FF00] bg-[#C8FF00]/10'
                       : 'border-white/10 bg-black/40'
-                  } ${quote && !quote.breakdown.codEligible ? 'cursor-not-allowed opacity-50' : ''}`}
+                  } ${!codConfigLoaded || !codEnabled || (quote && !quote.breakdown.codEligible) ? 'cursor-not-allowed opacity-50' : ''}`}
                 >
                   <div className="flex items-start gap-3">
                     <Banknote className="mt-0.5 h-5 w-5 text-[#C8FF00]" />
                     <div>
                       <div className="text-sm font-semibold text-white">Cash on Delivery (COD)</div>
                       <p className="mt-1 text-xs text-zinc-400">
-                        {quote && !quote.breakdown.codEligible
-                          ? `COD is unavailable for PIN ${quote.rate.pincode}.`
-                          : 'Pay cash directly to our own delivery rider upon arrival.'}
+                        {!codConfigLoaded
+                          ? 'Checking Cash on Delivery availability...'
+                          : !codEnabled
+                            ? 'Cash on Delivery is currently disabled by the store administrator. Please use Razorpay online payment.'
+                            : quote && !quote.breakdown.codEligible
+                              ? `COD is unavailable for PIN ${quote.rate.pincode}.`
+                              : 'Pay cash directly to our own delivery rider upon arrival.'}
                       </p>
                     </div>
                   </div>
@@ -678,7 +711,7 @@ export const CheckoutPage: React.FC = () => {
                   submitting ||
                   !quote ||
                   (paymentMethod === 'RAZORPAY' && !razorpayConfigured) ||
-                  (paymentMethod === 'COD' && !quote.breakdown.codEligible)
+                  (paymentMethod === 'COD' && (!codConfigLoaded || !codEnabled || !quote.breakdown.codEligible))
                 }
                 onClick={handlePlaceOrder}
                 className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#C8FF00] px-6 py-4 text-xs font-extrabold tracking-wider text-black uppercase transition hover:bg-[#d8ff4d] disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-zinc-500"

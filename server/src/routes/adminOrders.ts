@@ -31,6 +31,11 @@ import {
   logUnclassifiedAdminMetricOrders,
   partitionOrdersForAdminMetrics,
 } from '../services/adminDashboardFilter';
+import {
+  getStorePaymentSettings,
+  PaymentSettingsUnavailableError,
+  updateStorePaymentSettings,
+} from '../services/paymentSettingsService';
 
 const router = Router();
 router.use(requireAdminAuth(['SUPER_ADMIN', 'ADMIN']));
@@ -901,6 +906,45 @@ router.get('/reports', async (_req, res) => {
     excludedTestOrders: excludedTestOrders.length,
     unclassifiedOrders: unclassifiedOrders.length,
   });
+});
+
+const updatePaymentSettingsSchema = z.object({
+  codEnabled: z.boolean(),
+});
+
+// GET /api/admin/payment-settings
+router.get('/payment-settings', async (_req, res) => {
+  try {
+    const settings = await getStorePaymentSettings();
+    res.json({ settings });
+  } catch (err) {
+    if (err instanceof PaymentSettingsUnavailableError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
+    console.error('Load payment settings error:', err);
+    res.status(500).json({ error: 'Unable to load store payment settings.' });
+  }
+});
+
+// PUT /api/admin/payment-settings
+router.put('/payment-settings', validateBody(updatePaymentSettingsSchema), async (req, res) => {
+  try {
+    const { codEnabled } = req.body as z.infer<typeof updatePaymentSettingsSchema>;
+    const settings = await updateStorePaymentSettings({
+      codEnabled,
+      updatedByEmail: req.admin!.email,
+    });
+    res.json({
+      settings,
+      message: codEnabled
+        ? 'Cash on Delivery (COD) has been enabled for customer checkout.'
+        : 'Cash on Delivery (COD) has been disabled. Customers can continue paying via Razorpay.',
+    });
+  } catch (err) {
+    console.error('Update payment settings error:', err);
+    res.status(503).json({ error: 'Unable to save payment settings right now. Please try again.' });
+  }
 });
 
 export default router;

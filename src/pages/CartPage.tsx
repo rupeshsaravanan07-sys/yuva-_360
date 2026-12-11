@@ -35,7 +35,7 @@ export const CartPage: React.FC = () => {
   const estimatedTotal = subtotal + (deliveryFee ?? 0);
 
   return (
-    <div className="min-h-screen bg-[#050507] pt-28 pb-24">
+    <div className="min-h-screen bg-[#06070b] pt-28 pb-24">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/10 pb-8">
           <div>

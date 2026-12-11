@@ -25,6 +25,10 @@ import {
   verifyRazorpayWebhookSignature,
 } from '../services/checkoutService';
 import { notifyOrderConfirmation, notifyPaymentFailure } from '../services/notificationService';
+import {
+  getStorePaymentSettings,
+  PaymentSettingsUnavailableError,
+} from '../services/paymentSettingsService';
 
 const router = Router();
 
@@ -158,7 +162,7 @@ const reconcileRazorpaySchema = z.object({
 });
 
 function handleCheckoutError(err: unknown, res: express.Response) {
-  if (err instanceof CheckoutError) {
+  if (err instanceof CheckoutError || err instanceof PaymentSettingsUnavailableError) {
     res.status(err.statusCode).json({ error: err.message, code: err.code });
     return;
   }
@@ -816,15 +820,21 @@ export async function resolveRazorpayCancellation(
   return { status: 'clear' };
 }
 
-// GET /api/checkout/config (public capability check — exposes only public keyId, never secrets)
-router.get('/config', (_req, res) => {
-  const configured = isRazorpayConfigured();
-  const mode = getRazorpayMode();
-  res.json({
-    razorpayConfigured: configured,
-    razorpayMode: configured ? mode : 'unconfigured',
-    razorpayKeyId: configured ? env.razorpayKeyId : null,
-  });
+// GET /api/checkout/config (public capability check — exposes only public keyId and saved COD state, never secrets)
+router.get('/config', async (_req, res) => {
+  try {
+    const paymentSettings = await getStorePaymentSettings();
+    const configured = isRazorpayConfigured();
+    const mode = getRazorpayMode();
+    res.json({
+      razorpayConfigured: configured,
+      razorpayMode: configured ? mode : 'unconfigured',
+      razorpayKeyId: configured ? env.razorpayKeyId : null,
+      codEnabled: paymentSettings.codEnabled,
+    });
+  } catch (err) {
+    handleCheckoutError(err, res);
+  }
 });
 
 // POST /api/checkout/preview
@@ -870,6 +880,15 @@ router.post('/cod', requireCustomerAuth, validateBody(placeOrderSchema), async (
         res.json({ order: existing, deduplicated: true });
         return;
       }
+    }
+
+    const paymentSettings = await getStorePaymentSettings();
+    if (!paymentSettings.codEnabled) {
+      throw new CheckoutError(
+        'Cash on Delivery is currently disabled by the store administrator. Please complete payment online via Razorpay.',
+        409,
+        'COD_DISABLED',
+      );
     }
 
     const quote = await buildCheckoutQuote(userId, addressId);

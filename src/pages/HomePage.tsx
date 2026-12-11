@@ -140,7 +140,7 @@ export const HomePage: React.FC = () => {
   };
 
   return (
-    <div ref={pageRef} className="relative bg-[#050507] text-white">
+    <div ref={pageRef} className="relative bg-[#06070b] text-white">
       {/* 1. FULL-SCREEN 3D HERO ARENA */}
       <section
         ref={heroRef}
@@ -188,7 +188,7 @@ export const HomePage: React.FC = () => {
         </div>
 
         {/* Bottom Telemetry Strip */}
-        <div className="hero-stagger relative z-20 mx-auto mt-8 grid w-full max-w-4xl grid-cols-2 gap-3 border-t border-white/10 pt-5 sm:mt-14 sm:grid-cols-4 sm:gap-4 sm:pt-6">
+        <div className="hero-stagger relative z-20 mx-auto mt-8 grid w-full max-w-4xl grid-cols-2 gap-3 border-t border-slate-300/15 pt-5 sm:mt-14 sm:grid-cols-4 sm:gap-4 sm:pt-6">
           {[
             { value: '8', label: 'Sports Categories' },
             { value: 'TN', label: 'Tamil Nadu Exclusive' },
@@ -199,7 +199,7 @@ export const HomePage: React.FC = () => {
               <div className="font-display text-2xl font-bold tracking-tight text-white sm:text-3xl">
                 {stat.value}
               </div>
-              <div className="font-mono-label mt-0.5 text-[10px] tracking-[0.18em] text-zinc-400 uppercase">
+              <div className="font-mono-label mt-0.5 text-[10px] tracking-[0.18em] text-zinc-300 uppercase">
                 {stat.label}
               </div>
             </div>
@@ -210,7 +210,7 @@ export const HomePage: React.FC = () => {
       {/* 2. INTERACTIVE PRODUCT SPOTLIGHT */}
       <section
         id="showroom"
-        className="reveal-section relative border-t border-white/10 bg-[#07070a] py-20 sm:py-28"
+        className="reveal-section arena-section-alt relative border-t border-slate-300/12 py-20 sm:py-28"
       >
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
@@ -364,7 +364,7 @@ export const HomePage: React.FC = () => {
       {/* 3. SPORTS CATEGORIES UNIVERSE */}
       <section
         id="categories"
-        className="reveal-section relative border-t border-white/10 bg-[#050507] py-20 sm:py-28"
+        className="reveal-section relative border-t border-slate-300/12 bg-[#06070b] py-20 sm:py-28"
       >
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
@@ -389,7 +389,7 @@ export const HomePage: React.FC = () => {
               <Link
                 key={cat.id}
                 to={`/shop?category=${cat.slug}`}
-                className="group relative flex h-80 flex-col justify-between overflow-hidden rounded-3xl border border-white/10 bg-[#0b0b0f] p-6 transition-all duration-500 hover:-translate-y-1.5 hover:border-white/25"
+                className="group relative flex h-80 flex-col justify-between overflow-hidden rounded-3xl border border-slate-300/15 bg-[#0c0e16] p-6 transition-all duration-500 hover:-translate-y-1.5 hover:border-[#C8FF00]/40"
               >
                 <img
                   src={cat.image}
@@ -399,7 +399,7 @@ export const HomePage: React.FC = () => {
                 />
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#050507] via-[#050507]/55 to-black/35"
+                  className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#06070b] via-[#06070b]/55 to-black/35"
                 />
 
                 <div className="relative z-10 flex items-center justify-between">
@@ -418,7 +418,7 @@ export const HomePage: React.FC = () => {
                   <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-zinc-300">
                     {cat.tagline}
                   </p>
-                  <div className="font-mono-label mt-3 text-[10px] tracking-widest text-zinc-400 uppercase">
+                  <div className="font-mono-label mt-3 text-[10px] tracking-widest text-zinc-300 uppercase">
                     {products.filter((p) => p.categorySlug === cat.slug).length} Products →
                   </div>
                 </div>
@@ -429,7 +429,7 @@ export const HomePage: React.FC = () => {
       </section>
 
       {/* 4. FEATURED PRODUCTS (TABBED) */}
-      <section className="reveal-section border-t border-white/10 bg-[#07070a] py-20 sm:py-28">
+      <section className="reveal-section arena-section-alt border-t border-slate-300/12 py-20 sm:py-28">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
             <div>
@@ -481,7 +481,7 @@ export const HomePage: React.FC = () => {
       {/* 5. CINEMATIC COLLECTION STAGE + WHY CHOOSE US */}
       <section
         id="why-choose-us"
-        className="collection-stage reveal-section relative overflow-hidden border-t border-white/10 bg-[#050507] py-20 sm:py-28"
+        className="collection-stage reveal-section relative overflow-hidden border-t border-slate-300/12 bg-[#06070b] py-20 sm:py-28"
       >
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="grid grid-cols-1 items-center gap-12 lg:grid-cols-12">
@@ -538,7 +538,7 @@ export const HomePage: React.FC = () => {
                 ].map(({ icon: Icon, title, desc }) => (
                   <div
                     key={title}
-                    className="rounded-2xl border border-white/10 bg-[#0b0b10] p-5 transition hover:border-[#C8FF00]/40"
+                    className="rounded-2xl border border-slate-300/15 bg-[#0d1018] p-5 transition hover:border-[#C8FF00]/45"
                   >
                     <Icon className="h-5 w-5 text-[#C8FF00]" />
                     <h3 className="mt-3 text-sm font-bold tracking-wide text-white uppercase">
@@ -555,9 +555,9 @@ export const HomePage: React.FC = () => {
 
       {/* 6. TOP SPORTS BRANDS MARQUEE */}
       {TOP_BRANDS.length > 0 && (
-        <section className="overflow-hidden border-y border-white/10 bg-[#08080c] py-10">
+        <section className="arena-section-alt overflow-hidden border-y border-slate-300/12 py-10">
           <div className="mx-auto mb-5 max-w-7xl px-4 text-center sm:px-6 lg:px-8">
-            <span className="font-mono-label text-[11px] tracking-[0.26em] text-zinc-500 uppercase">
+            <span className="font-mono-label text-[11px] tracking-[0.26em] text-zinc-400 uppercase">
               TOP SPORTS BRANDS IN OUR ARENA
             </span>
           </div>
@@ -565,7 +565,7 @@ export const HomePage: React.FC = () => {
             {[...TOP_BRANDS, ...TOP_BRANDS, ...TOP_BRANDS].map((brand, i) => (
               <span
                 key={`${brand}-${i}`}
-                className="font-display text-3xl font-extrabold tracking-[0.14em] text-zinc-600 uppercase transition hover:text-[#C8FF00] sm:text-4xl"
+                className="font-display text-3xl font-extrabold tracking-[0.14em] text-zinc-500 uppercase transition hover:text-[#C8FF00] sm:text-4xl"
               >
                 {brand}
               </span>
@@ -575,7 +575,7 @@ export const HomePage: React.FC = () => {
       )}
 
       {/* 7. CUSTOMER REVIEWS */}
-      <section className="reveal-section bg-[#050507] py-20 sm:py-28">
+      <section className="reveal-section bg-[#06070b] py-20 sm:py-28">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
             <div>
@@ -613,7 +613,7 @@ export const HomePage: React.FC = () => {
                           <Star key={n} className="h-3.5 w-3.5 fill-current" />
                         ))}
                       </div>
-                      <span className="font-mono-label text-[10px] tracking-wider text-zinc-500 uppercase">
+                      <span className="font-mono-label text-[10px] tracking-wider text-zinc-400 uppercase">
                         {rev.city}
                       </span>
                     </div>
@@ -624,7 +624,7 @@ export const HomePage: React.FC = () => {
                   <footer className="mt-5 flex items-center justify-between border-t border-white/10 pt-3.5 text-xs">
                     <div>
                       <div className="font-semibold text-zinc-200">{rev.author}</div>
-                      <div className="text-[11px] text-zinc-500">{rev.sport}</div>
+                      <div className="text-[11px] text-zinc-400">{rev.sport}</div>
                     </div>
                     <CheckCircle2 className="h-4 w-4 text-emerald-400" />
                   </footer>
@@ -645,10 +645,10 @@ export const HomePage: React.FC = () => {
       </section>
 
       {/* 8. SPECIAL OFFERS & NEWSLETTER */}
-      <section className="reveal-section border-t border-white/10 bg-[#07070a] py-20 sm:py-28">
+      <section className="reveal-section arena-section-alt border-t border-slate-300/12 py-20 sm:py-28">
         <div className="mx-auto grid max-w-7xl grid-cols-1 gap-8 px-4 sm:px-6 lg:grid-cols-12 lg:px-8">
           {/* Special Offer Banner */}
-          <div className="relative flex flex-col justify-between overflow-hidden rounded-3xl border border-[#C8FF00]/30 bg-gradient-to-br from-[#121608] via-[#0c0d11] to-[#08080b] p-8 sm:p-10 lg:col-span-7">
+          <div className="relative flex flex-col justify-between overflow-hidden rounded-3xl border border-[#C8FF00]/35 bg-gradient-to-br from-[#141a0a] via-[#0e121b] to-[#080a10] p-8 shadow-[inset_0_1px_0_rgba(200,255,0,0.12)] sm:p-10 lg:col-span-7">
             <div>
               <span className="inline-flex items-center gap-1.5 rounded-full bg-[#C8FF00] px-3 py-1 font-mono-label text-[10px] font-bold tracking-widest text-black uppercase">
                 <Sparkles className="h-3 w-3" /> Special Season Offers

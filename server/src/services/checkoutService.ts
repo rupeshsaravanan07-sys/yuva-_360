@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import type { RazorpayMode } from '../config/razorpayConfig';
 import { notifyOrderConfirmation } from './notificationService';
+import { getStorePaymentSettings } from './paymentSettingsService';
 
 export async function recordOrderStatusHistory(
   tx: Prisma.TransactionClient,
@@ -142,6 +143,7 @@ export async function buildCheckoutQuote(userId: string, addressId?: string, raw
     throw new CheckoutError('A Tamil Nadu delivery PIN code or address is required.', 400, 'PIN_REQUIRED');
   }
 
+  const paymentSettings = await getStorePaymentSettings();
   const rate = await validatePinRate(targetPin);
 
   const cart = await prisma.cart.findUnique({
@@ -238,7 +240,8 @@ export async function buildCheckoutQuote(userId: string, addressId?: string, raw
       deliveryCharge,
       taxAmount,
       totalAmount,
-      codEligible: rate.codAvailable,
+      globalCodEnabled: paymentSettings.codEnabled,
+      codEligible: paymentSettings.codEnabled && rate.codAvailable,
       expectedDeliveryDate: expectedDeliveryDate.toISOString(),
     },
   };

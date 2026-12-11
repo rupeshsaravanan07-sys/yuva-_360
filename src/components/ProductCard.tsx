@@ -29,10 +29,10 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   };
 
   return (
-    <article className="arena-card group relative flex flex-col overflow-hidden rounded-3xl transition-all duration-300 hover:-translate-y-1 hover:border-white/20">
+    <article className="arena-card group relative flex flex-col overflow-hidden rounded-3xl transition-all duration-300 hover:-translate-y-1 hover:border-[#C8FF00]/30">
       <Link
         to={`/product/${product.slug}`}
-        className="relative aspect-[4/3] w-full overflow-hidden bg-[#07070a]"
+        className="relative aspect-[4/3] w-full overflow-hidden bg-[#080a10]"
       >
         <img
           src={getPrimaryProductImage(product.images, product.categorySlug)}
@@ -43,7 +43,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
         />
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0b0b0f] via-transparent to-black/30 opacity-85"
+          className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0c0e16] via-transparent to-black/30 opacity-90"
         />
 
         <div className="absolute top-3.5 right-3.5 left-3.5 flex flex-wrap items-center gap-1.5">
@@ -108,19 +108,19 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           </p>
         </div>
 
-        <div className="mt-5 flex items-end justify-between gap-3 border-t border-white/10 pt-4">
+        <div className="mt-5 flex items-end justify-between gap-3 border-t border-slate-300/12 pt-4">
           <div>
             <div className="flex items-baseline gap-2">
               <span className="text-xl font-bold tabular-nums text-white">
                 {formatINR(product.price)}
               </span>
               {product.originalPrice > product.price && (
-                <span className="text-xs tabular-nums text-zinc-500 line-through">
+                <span className="text-xs tabular-nums text-zinc-400 line-through">
                   {formatINR(product.originalPrice)}
                 </span>
               )}
             </div>
-            <span className="text-[11px] text-zinc-500">Incl. taxes · TN delivery</span>
+            <span className="text-[11px] text-zinc-400">Incl. taxes · TN delivery</span>
           </div>
 
           <div className="flex items-center gap-2">

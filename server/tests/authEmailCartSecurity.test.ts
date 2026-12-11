@@ -58,6 +58,9 @@ vi.mock('../src/lib/prisma', () => ({
     deliveryPincodeRate: {
       findUnique: vi.fn(),
     },
+    storePaymentSettings: {
+      findUnique: vi.fn(),
+    },
     emailNotificationLog: {
       findMany: vi.fn(),
       findUnique: vi.fn(),
@@ -116,6 +119,12 @@ describe('Authentication, Email Privacy & Cart Security Fixes (Mocked)', () => {
     resetResendRuntimeState();
     vi.mocked(prisma.revokedAdminToken.findFirst).mockResolvedValue(null);
     vi.mocked(prisma.revokedAdminToken.deleteMany).mockResolvedValue({ count: 0 });
+    vi.mocked(prisma.storePaymentSettings.findUnique).mockResolvedValue({
+      id: 'default',
+      codEnabled: true,
+      updatedByEmail: null,
+      updatedAt: new Date(),
+    } as never);
     process.env.NODE_ENV = 'test';
     env.isProd = false;
     env.resendApiKey = '';
