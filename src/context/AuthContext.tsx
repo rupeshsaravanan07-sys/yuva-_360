@@ -37,6 +37,38 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 const OAUTH_CART_MERGE_KEY = 'yuva360_oauth_cart_merge';
+const GUEST_CART_MAX_ITEM_QTY = 20;
+
+export function normalizeGuestCartItemsForMerge(rawItems: unknown[]): Array<{
+  productId: string;
+  variantId: string | null;
+  quantity: number;
+}> {
+  const deduped = new Map<
+    string,
+    { productId: string; variantId: string | null; quantity: number }
+  >();
+  for (const entry of rawItems) {
+    if (!entry || typeof entry !== 'object') continue;
+    const candidate = entry as { productId?: unknown; variantId?: unknown; quantity?: unknown };
+    const productId = typeof candidate.productId === 'string' ? candidate.productId.trim() : '';
+    if (!productId) continue;
+    const rawVariant = typeof candidate.variantId === 'string' ? candidate.variantId.trim() : '';
+    const variantId = rawVariant.length > 0 ? rawVariant : null;
+    const numericQty = Number(candidate.quantity);
+    const quantity = Number.isFinite(numericQty)
+      ? Math.min(GUEST_CART_MAX_ITEM_QTY, Math.max(1, Math.trunc(numericQty)))
+      : 1;
+    const key = `${productId}::${variantId ?? ''}`;
+    const existing = deduped.get(key);
+    if (existing) {
+      existing.quantity = Math.min(GUEST_CART_MAX_ITEM_QTY, existing.quantity + quantity);
+    } else {
+      deduped.set(key, { productId, variantId, quantity });
+    }
+  }
+  return Array.from(deduped.values());
+}
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<CustomerUser | null>(null);
@@ -50,24 +82,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const mergeGuestCartIfAny = async () => {
+  const mergeGuestCartIfAny = async (): Promise<boolean> => {
     try {
       const raw = localStorage.getItem('apex_arena_cart_v1');
-      if (!raw) return;
+      if (!raw) return true;
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        const res = await fetch('/api/cart/merge', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({ items: parsed }),
-        });
-        if (res.ok) {
-          localStorage.removeItem('apex_arena_cart_v1');
-        }
+      if (!Array.isArray(parsed) || parsed.length === 0) return true;
+      const normalized = normalizeGuestCartItemsForMerge(parsed);
+      if (normalized.length === 0) {
+        localStorage.removeItem('apex_arena_cart_v1');
+        return true;
       }
+      const res = await fetch('/api/cart/merge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ items: normalized }),
+      });
+      if (res.ok) {
+        localStorage.removeItem('apex_arena_cart_v1');
+        return true;
+      }
+      return false;
     } catch {
-      // Ignore merge error if guest cart empty
+      return false;
     }
   };
 
@@ -79,14 +117,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         let shouldMergeGuestCart = false;
         try {
           shouldMergeGuestCart = sessionStorage.getItem(OAUTH_CART_MERGE_KEY) === '1';
-          if (shouldMergeGuestCart) {
-            sessionStorage.removeItem(OAUTH_CART_MERGE_KEY);
-          }
         } catch {
           // Ignore storage errors
         }
         if (data.user && shouldMergeGuestCart) {
-          await mergeGuestCartIfAny();
+          const merged = await mergeGuestCartIfAny();
+          if (merged) {
+            clearPendingOAuthCartMerge();
+          }
         }
         setUser(data.user ?? null);
       } else {
@@ -121,8 +159,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!res.ok) {
       throw new Error(data.error || 'Unable to sign in.');
     }
-    setUser(data.user);
     await mergeGuestCartIfAny();
+    setUser(data.user);
   };
 
   const register = async (input: {
@@ -143,8 +181,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const msg = data.details?.[0]?.message || data.error || 'Registration failed.';
       throw new Error(msg);
     }
-    setUser(data.user);
     await mergeGuestCartIfAny();
+    setUser(data.user);
     return { devVerifyToken: data.devVerifyToken };
   };
 
@@ -194,8 +232,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!res.ok) {
       throw new Error(data.error || 'Unable to link Google account.');
     }
-    setUser(data.user);
     await mergeGuestCartIfAny();
+    setUser(data.user);
     return { redirect: data.redirect || '/account' };
   };
 
@@ -227,12 +265,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!res.ok) {
       throw new Error(data.error || 'Unable to verify Google account link.');
     }
-    setUser(data.user);
     await mergeGuestCartIfAny();
+    setUser(data.user);
     return data.message || 'Google Sign-In linked to your account.';
   };
 
   const logout = async () => {
+    clearPendingOAuthCartMerge();
     try {
       await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
     } finally {

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ShoppingBag, Star, ArrowUpRight, Check } from 'lucide-react';
 import { Product } from '../types/store';
 import { formatINR, getDiscountPercent } from '../utils/format';
+import { getPrimaryProductImage, handleProductImageError } from '../utils/productImages';
 import { useCart } from '../context/CartContext';
 
 interface ProductCardProps {
@@ -34,9 +35,10 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
         className="relative aspect-[4/3] w-full overflow-hidden bg-[#07070a]"
       >
         <img
-          src={product.images[0]}
+          src={getPrimaryProductImage(product.images, product.categorySlug)}
           alt={product.name}
           loading="lazy"
+          onError={(e) => handleProductImageError(e, product.categorySlug)}
           className="h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-105"
         />
         <div

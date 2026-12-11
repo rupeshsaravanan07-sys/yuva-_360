@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut } from 'lucide-react';
+import { getProductFallbackImage, handleProductImageError } from '../utils/productImages';
 
 interface ProductPhotoStageProps {
   images: string[];
   productName: string;
+  categorySlug?: string;
   badgeText?: string;
   className?: string;
 }
@@ -16,16 +18,22 @@ interface ProductPhotoStageProps {
 export const ProductPhotoStage: React.FC<ProductPhotoStageProps> = ({
   images,
   productName,
+  categorySlug,
   badgeText = 'Studio Gallery',
   className = '',
 }) => {
-  const safeImages = images.length > 0 ? images : ['/images/hero-arena.jpg'];
+  const safeImages =
+    images.length > 0 ? images : [getProductFallbackImage(categorySlug)];
   const [activeIdx, setActiveIdx] = useState(0);
   const [zoomed, setZoomed] = useState(false);
   const [cursor, setCursor] = useState({ x: 50, y: 50 });
   const [tilt, setTilt] = useState({ rx: 0, ry: 0 });
 
   const currentSrc = safeImages[Math.min(activeIdx, safeImages.length - 1)];
+
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [images]);
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -85,8 +93,10 @@ export const ProductPhotoStage: React.FC<ProductPhotoStageProps> = ({
           }
         >
           <img
+            key={currentSrc}
             src={currentSrc}
             alt={`${productName} — image ${activeIdx + 1}`}
+            onError={(e) => handleProductImageError(e, categorySlug)}
             className="h-full w-full object-cover"
           />
         </div>
@@ -159,7 +169,12 @@ export const ProductPhotoStage: React.FC<ProductPhotoStageProps> = ({
                   : 'border-white/10 opacity-65 hover:opacity-100'
               }`}
             >
-              <img src={img} alt={`${productName} thumbnail ${i + 1}`} className="h-full w-full object-cover" />
+              <img
+                src={img}
+                alt={`${productName} thumbnail ${i + 1}`}
+                onError={(e) => handleProductImageError(e, categorySlug)}
+                className="h-full w-full object-cover"
+              />
             </button>
           ))}
         </div>

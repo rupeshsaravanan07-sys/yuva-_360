@@ -57,12 +57,43 @@ function parseShippingAddress(jsonStr: string): string {
   }
 }
 
+const SENSITIVE_TOKEN_NOTIFICATION_TYPES = new Set([
+  'PASSWORD_RESET',
+  'EMAIL_VERIFICATION',
+  'GOOGLE_LINK_VERIFICATION',
+]);
+
+function isSensitiveCtaUrl(notificationType: string, ctaUrl?: string): boolean {
+  if (SENSITIVE_TOKEN_NOTIFICATION_TYPES.has(notificationType) && ctaUrl) {
+    return true;
+  }
+  if (!ctaUrl) return false;
+  return /[?&]token=|\/reset-password|\/verify-email|verify-google-link/i.test(ctaUrl);
+}
+
+export function buildRedactedEmailPayloadSnapshot(
+  notificationType: string,
+  layout: EmailLayoutParams,
+  attachInvoicePdf?: boolean,
+): string {
+  const redactCta = isSensitiveCtaUrl(notificationType, layout.ctaUrl);
+  const sanitizedLayout: EmailLayoutParams = redactCta
+    ? { ...layout, ctaUrl: undefined }
+    : layout;
+  return JSON.stringify({
+    layout: sanitizedLayout,
+    attachInvoicePdf: Boolean(attachInvoicePdf),
+    ...(redactCta ? { ctaUrlRedacted: true } : {}),
+  });
+}
+
 export async function dispatchEmailNotification(params: DispatchEmailParams) {
   const cleanEmail = params.recipientEmail.trim();
-  const payloadSnapshot = JSON.stringify({
-    layout: params.layout,
-    attachInvoicePdf: Boolean(params.attachInvoicePdf),
-  });
+  const payloadSnapshot = buildRedactedEmailPayloadSnapshot(
+    params.notificationType,
+    params.layout,
+    params.attachInvoicePdf,
+  );
 
   if (params.idempotencyKey) {
     const existing = await prisma.emailNotificationLog.findUnique({
@@ -235,14 +266,35 @@ export async function retryEmailNotificationLog(logId: string) {
     recipientEmail = env.businessOwnerEmail || '';
   }
 
-  let parsed: { layout?: EmailLayoutParams; attachInvoicePdf?: boolean } = {};
+  let parsed: {
+    layout?: EmailLayoutParams;
+    attachInvoicePdf?: boolean;
+    ctaUrlRedacted?: boolean;
+  } = {};
   try {
     parsed = JSON.parse(log.payloadJson || '{}') as {
       layout?: EmailLayoutParams;
       attachInvoicePdf?: boolean;
+      ctaUrlRedacted?: boolean;
     };
   } catch {
     parsed = {};
+  }
+
+  if (
+    parsed.ctaUrlRedacted ||
+    (SENSITIVE_TOKEN_NOTIFICATION_TYPES.has(log.notificationType) && !parsed.layout?.ctaUrl)
+  ) {
+    return prisma.emailNotificationLog.update({
+      where: { id: log.id },
+      data: {
+        deliveryStatus: 'FAILED',
+        attemptCount: { increment: 1 },
+        lastAttemptAt: new Date(),
+        errorDetails:
+          'Security verification/reset tokens are never stored in logs; ask the customer to request a new link.',
+      },
+    });
   }
 
   const layout: EmailLayoutParams = parsed.layout ?? {

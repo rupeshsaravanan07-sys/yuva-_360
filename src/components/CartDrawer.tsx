@@ -1,8 +1,9 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { X, Trash2, Plus, Minus, ShoppingBag, ArrowRight } from 'lucide-react';
-import { useCart } from '../context/CartContext';
+import { useCart, MAX_CART_ITEM_QUANTITY } from '../context/CartContext';
 import { formatINR } from '../utils/format';
+import { getPrimaryProductImage, handleProductImageError } from '../utils/productImages';
 
 export const CartDrawer: React.FC = () => {
   const { lines, subtotal, totalCount, isDrawerOpen, closeDrawer, updateQuantity, removeItem } =
@@ -73,8 +74,9 @@ export const CartDrawer: React.FC = () => {
                     className="h-20 w-20 shrink-0 overflow-hidden rounded-xl bg-[#07070a]"
                   >
                     <img
-                      src={product.images[0]}
+                      src={getPrimaryProductImage(product.images, product.categorySlug)}
                       alt={product.name}
+                      onError={(e) => handleProductImageError(e, product.categorySlug)}
                       className="h-full w-full object-cover"
                     />
                   </Link>
@@ -117,7 +119,7 @@ export const CartDrawer: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => updateQuantity(product.id, variant.id, quantity + 1)}
-                          disabled={quantity >= variant.stock}
+                          disabled={quantity >= Math.min(MAX_CART_ITEM_QUANTITY, variant.stock)}
                           aria-label="Increase quantity"
                           className="flex h-7 w-7 items-center justify-center text-zinc-300 hover:text-white disabled:opacity-40"
                         >

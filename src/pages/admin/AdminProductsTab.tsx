@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Plus, Upload, Trash2, Edit3, Power, X, FolderPlus } from 'lucide-react';
 import { formatINR } from '../../utils/format';
+import { getPrimaryProductImage, handleProductImageError } from '../../utils/productImages';
 
 export interface AdminCategory {
   id: string;
@@ -731,8 +732,9 @@ export const AdminProductsTab: React.FC<AdminProductsTabProps> = ({
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-3">
                         <img
-                          src={p.images[0]?.url || '/images/hero-arena.jpg'}
+                          src={getPrimaryProductImage(p.images.map((img) => img.url))}
                           alt=""
+                          onError={(e) => handleProductImageError(e)}
                           className="h-10 w-10 rounded-lg object-cover bg-black"
                         />
                         <div>

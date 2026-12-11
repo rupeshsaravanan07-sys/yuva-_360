@@ -430,8 +430,17 @@ export const AdminDashboardPage: React.FC = () => {
       <div className="flex-1 overflow-x-hidden">
         {/* Mobile Top Bar */}
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-[#0c0e14] px-4 py-3 lg:hidden">
-          <BrandLogo size="sm" subtitle="Admin" />
-          <div className="flex gap-2 overflow-x-auto">
+          <div className="flex w-full items-center justify-between gap-3">
+            <BrandLogo size="sm" subtitle="Admin" />
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/20"
+            >
+              <LogOut className="h-3.5 w-3.5" /> Logout
+            </button>
+          </div>
+          <div className="flex w-full gap-2 overflow-x-auto">
             {navItems.map(({ id, label }) => (
               <button
                 key={id}

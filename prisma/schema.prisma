@@ -519,13 +519,28 @@ model AdminUser {
   fullName     String
   passwordHash String
   role         String   @default("ADMIN") // SUPER_ADMIN, ADMIN, DELIVERY_STAFF
+  tokenVersion Int      @default(0)
   isActive     Boolean  @default(true)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  deliveries   DeliveryAssignment[] @relation("DeliveryStaffAssignments")
+  deliveries    DeliveryAssignment[] @relation("DeliveryStaffAssignments")
+  revokedTokens RevokedAdminToken[]
 
   @@index([role, isActive])
+}
+
+// 20b. Persistently revoked admin JWT identifiers (stores SHA-256 keys, never raw JWTs)
+model RevokedAdminToken {
+  tokenKey  String   @id
+  adminId   String
+  expiresAt DateTime
+  revokedAt DateTime @default(now())
+
+  admin     AdminUser @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId])
+  @@index([expiresAt])
 }
 
 // 21. Product reviews

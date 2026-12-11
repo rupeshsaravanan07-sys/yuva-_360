@@ -38,6 +38,30 @@ interface CartContextValue {
 }
 
 const STORAGE_KEY = 'apex_arena_cart_v1';
+export const MAX_CART_ITEM_QUANTITY = 20;
+
+function sanitizeStoredCartItems(parsed: unknown[]): CartItem[] {
+  const deduped = new Map<string, CartItem>();
+  for (const entry of parsed) {
+    if (!entry || typeof entry !== 'object') continue;
+    const raw = entry as { productId?: unknown; variantId?: unknown; quantity?: unknown };
+    const productId = typeof raw.productId === 'string' ? raw.productId.trim() : '';
+    if (!productId) continue;
+    const variantId = typeof raw.variantId === 'string' ? raw.variantId.trim() : '';
+    const numQty = Number(raw.quantity);
+    const qty = Number.isFinite(numQty)
+      ? Math.min(MAX_CART_ITEM_QUANTITY, Math.max(1, Math.trunc(numQty)))
+      : 1;
+    const key = `${productId}::${variantId}`;
+    const existing = deduped.get(key);
+    if (existing) {
+      existing.quantity = Math.min(MAX_CART_ITEM_QUANTITY, existing.quantity + qty);
+    } else {
+      deduped.set(key, { productId, variantId, quantity: qty });
+    }
+  }
+  return Array.from(deduped.values());
+}
 
 const CartContext = createContext<CartContextValue | null>(null);
 
@@ -50,7 +74,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) return sanitizeStoredCartItems(parsed);
       }
     } catch {
       // Ignore storage errors
@@ -143,7 +167,10 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
             stock: product.stock,
           };
         const unitPrice = Math.max(0, product.price + variant.priceDelta);
-        const clampedQty = Math.max(1, Math.min(item.quantity, Math.max(1, variant.stock)));
+        const clampedQty = Math.max(
+          1,
+          Math.min(item.quantity, MAX_CART_ITEM_QUANTITY, Math.max(1, variant.stock)),
+        );
         return {
           serverItemId: serverLineIds[`${product.id}::${variant.id}`],
           product,
@@ -182,6 +209,16 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (maxStock <= 0) return;
 
     const vid = chosenVariant?.id ?? '';
+    const existingQty =
+      items.find((i) => i.productId === productId && i.variantId === vid)?.quantity ?? 0;
+    const maxAllowedTotal = Math.min(MAX_CART_ITEM_QUANTITY, maxStock);
+    const remainingCapacity = Math.max(0, maxAllowedTotal - existingQty);
+    const addableQty = Math.min(remainingCapacity, Math.max(1, Math.trunc(qty)));
+
+    if (addableQty <= 0) {
+      if (openOnAdd) setIsDrawerOpen(true);
+      return;
+    }
 
     if (user) {
       fetch('/api/cart/items', {
@@ -191,7 +228,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         body: JSON.stringify({
           productId,
           variantId: vid || undefined,
-          quantity: Math.min(maxStock, Math.max(1, qty)),
+          quantity: addableQty,
         }),
       })
         .then(() => syncFromServer())
@@ -204,7 +241,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const copy = [...prev];
         copy[idx] = {
           ...copy[idx],
-          quantity: Math.min(maxStock, copy[idx].quantity + qty),
+          quantity: Math.min(maxAllowedTotal, copy[idx].quantity + addableQty),
         };
         return copy;
       }
@@ -213,7 +250,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         {
           productId,
           variantId: vid,
-          quantity: Math.min(maxStock, Math.max(1, qty)),
+          quantity: addableQty,
         },
       ];
     });
@@ -228,8 +265,8 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     const product = products.find((p) => p.id === productId);
     const variant = product?.variants.find((v) => v.id === variantId);
-    const maxStock = variant?.stock ?? product?.stock ?? 99;
-    const nextQty = Math.min(maxStock, Math.max(1, qty));
+    const maxStock = variant?.stock ?? product?.stock ?? MAX_CART_ITEM_QUANTITY;
+    const nextQty = Math.min(MAX_CART_ITEM_QUANTITY, maxStock, Math.max(1, Math.trunc(qty)));
 
     const serverId = serverLineIds[`${productId}::${variantId}`];
     if (user && serverId) {

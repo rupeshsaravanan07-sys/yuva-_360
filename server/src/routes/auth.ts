@@ -95,12 +95,25 @@ function hashToken(rawToken: string): string {
   return crypto.createHash('sha256').update(rawToken).digest('hex');
 }
 
+function shouldExposeTestToken(): boolean {
+  return process.env.NODE_ENV === 'test' && !env.isProd && !isResendConfigured();
+}
+
 function setAuthCookie(res: import('express').Response, token: string) {
   res.cookie(CUSTOMER_COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: 'lax',
     secure: env.isProd,
     maxAge: 7 * 24 * 60 * 60 * 1000,
+    path: '/',
+  });
+}
+
+function clearAuthCookie(res: import('express').Response) {
+  res.clearCookie(CUSTOMER_COOKIE_NAME, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: env.isProd,
     path: '/',
   });
 }
@@ -362,7 +375,7 @@ router.post('/register', authRateLimiter, validateBody(registerSchema), async (r
     const token = signCustomerToken(user.id, user.tokenVersion);
     setAuthCookie(res, token);
 
-    const exposeDevToken = !env.isProd && !isResendConfigured();
+    const exposeDevToken = shouldExposeTestToken();
     res.status(201).json({
       user: {
         id: user.id,
@@ -464,7 +477,7 @@ router.post(
         }).catch((err) => {
           console.error('Resend verification email error:', err);
         });
-        if (!env.isProd && !isResendConfigured()) {
+        if (shouldExposeTestToken()) {
           devVerifyToken = rawVerifyToken;
         }
       }
@@ -499,17 +512,8 @@ router.post('/login', authRateLimiter, validateBody(loginSchema), async (req, re
       },
     });
 
-    if (!user || !user.isActive) {
+    if (!user || !user.isActive || !user.passwordHash) {
       res.status(401).json({ error: 'Invalid email or password.' });
-      return;
-    }
-
-    if (!user.passwordHash) {
-      res.status(401).json({
-        error: user.googleId
-          ? 'This account uses Continue with Google. Sign in with Google or use Forgot Password to set a password.'
-          : 'No password is set for this account yet. Use Forgot Password or Continue with Google.',
-      });
       return;
     }
 
@@ -549,10 +553,10 @@ router.post('/logout', optionalCustomerAuth, async (req, res) => {
         data: { tokenVersion: { increment: 1 } },
       });
     }
-    res.clearCookie(CUSTOMER_COOKIE_NAME, { path: '/' });
+    clearAuthCookie(res);
     res.json({ message: 'Logged out successfully.' });
   } catch {
-    res.clearCookie(CUSTOMER_COOKIE_NAME, { path: '/' });
+    clearAuthCookie(res);
     res.json({ message: 'Logged out.' });
   }
 });
@@ -600,7 +604,7 @@ router.post(
           console.error('Password reset email dispatch failed:', err);
         });
 
-        if (!env.isProd) {
+        if (shouldExposeTestToken()) {
           devResetToken = rawToken;
         }
       }
@@ -653,7 +657,7 @@ router.post(
         },
       });
 
-      res.clearCookie(CUSTOMER_COOKIE_NAME, { path: '/' });
+      clearAuthCookie(res);
       res.json({ message: 'Password reset successful. Please log in with your new password.' });
     } catch (err) {
       console.error('Reset password error:', err);
@@ -866,8 +870,15 @@ router.post(
         },
       });
 
-      if (!user || !user.isActive || user.email !== pending.email) {
+      if (!user || !user.isActive || user.email?.toLowerCase() !== pending.email.toLowerCase()) {
         res.status(404).json({ error: 'Customer account not found.' });
+        return;
+      }
+
+      if (user.googleId && user.googleId !== pending.googleSub) {
+        res.status(409).json({
+          error: 'This customer account is already linked to a different Google profile.',
+        });
         return;
       }
 
@@ -978,7 +989,7 @@ router.post(
         console.error('Google link verification email error:', err);
       });
 
-      const exposeDevToken = !env.isProd && !isResendConfigured();
+      const exposeDevToken = shouldExposeTestToken();
       res.json({
         message: `Verification link sent to ${user.email}. Open it to finish linking Google Sign-In.`,
         ...(exposeDevToken ? { devEmailLinkToken: emailLinkToken } : {}),
@@ -1004,11 +1015,45 @@ router.post(
         return;
       }
 
+      const targetUser = await prisma.user.findUnique({
+        where: { id: verified.userId },
+        select: {
+          id: true,
+          email: true,
+          googleId: true,
+          emailVerifiedAt: true,
+          isActive: true,
+        },
+      });
+      if (!targetUser) {
+        res.status(404).json({ error: 'Customer account not found.' });
+        return;
+      }
+      if (!targetUser.isActive) {
+        res.status(403).json({ error: 'This customer account is deactivated.' });
+        return;
+      }
+      if (
+        !targetUser.email ||
+        targetUser.email.toLowerCase() !== verified.email.toLowerCase()
+      ) {
+        res.status(400).json({
+          error: 'Account email does not match the verification link.',
+        });
+        return;
+      }
+      if (targetUser.googleId && targetUser.googleId !== verified.googleSub) {
+        res.status(409).json({
+          error: 'This customer profile is already linked to a different Google account.',
+        });
+        return;
+      }
+
       const existingGoogleOwner = await prisma.user.findUnique({
         where: { googleId: verified.googleSub },
         select: { id: true },
       });
-      if (existingGoogleOwner && existingGoogleOwner.id !== verified.userId) {
+      if (existingGoogleOwner && existingGoogleOwner.id !== targetUser.id) {
         res.status(409).json({
           error: 'This Google account is already linked to another customer profile.',
         });
@@ -1016,10 +1061,10 @@ router.post(
       }
 
       const updated = await prisma.user.update({
-        where: { id: verified.userId },
+        where: { id: targetUser.id },
         data: {
           googleId: verified.googleSub,
-          emailVerifiedAt: new Date(),
+          emailVerifiedAt: targetUser.emailVerifiedAt ?? new Date(),
         },
         select: {
           id: true,
@@ -1030,13 +1075,8 @@ router.post(
           passwordHash: true,
           emailVerifiedAt: true,
           tokenVersion: true,
-          isActive: true,
         },
       });
-      if (!updated.isActive) {
-        res.status(403).json({ error: 'This customer account is deactivated.' });
-        return;
-      }
 
       const authJwt = signCustomerToken(updated.id, updated.tokenVersion);
       setAuthCookie(res, authJwt);

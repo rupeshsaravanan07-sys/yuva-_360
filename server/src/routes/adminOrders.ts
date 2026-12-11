@@ -738,6 +738,24 @@ router.get('/email-logs', async (_req, res) => {
     prisma.emailNotificationLog.findMany({
       orderBy: { createdAt: 'desc' },
       take: 100,
+      select: {
+        id: true,
+        customerId: true,
+        orderId: true,
+        recipientEmail: true,
+        recipientRole: true,
+        notificationType: true,
+        idempotencyKey: true,
+        subject: true,
+        deliveryStatus: true,
+        gmailMessageId: true,
+        attemptCount: true,
+        lastAttemptAt: true,
+        errorDetails: true,
+        hasAttachment: true,
+        createdAt: true,
+        updatedAt: true,
+      },
     }),
     prisma.whatsappNotificationLog.count().catch(() => 0),
   ]);
@@ -759,7 +777,8 @@ router.post('/email-logs/:id/retry', async (req, res) => {
     res.status(404).json({ error: 'Email notification log not found.' });
     return;
   }
-  res.json({ log: updated });
+  const { payloadJson: _omittedPayload, ...safeLog } = updated;
+  res.json({ log: safeLog });
 });
 
 // GET /api/admin/whatsapp-logs (Read-only historical archive of retired WhatsApp logs)

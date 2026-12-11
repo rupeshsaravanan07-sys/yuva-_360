@@ -180,6 +180,14 @@ export async function buildCheckoutQuote(userId: string, addressId?: string, raw
       );
     }
 
+    if (item.quantity < 1 || item.quantity > 20) {
+      throw new CheckoutError(
+        `Maximum 20 unit(s) allowed per item (${item.product.name}).`,
+        409,
+        'MAX_QUANTITY_EXCEEDED',
+      );
+    }
+
     const available = Math.max(0, inv.currentStock - inv.reservedStock);
     if (available < item.quantity) {
       throw new CheckoutError(

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { NextFunction, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env';
@@ -35,12 +36,100 @@ interface JwtPayload {
   kind: 'customer' | 'admin';
   tokenVersion?: number;
   role?: string;
+  jti?: string;
+  exp?: number;
 }
 
 export const CUSTOMER_COOKIE_NAME = 'apex_customer_token';
 export const ADMIN_COOKIE_NAME = 'apex_admin_token';
 
-function extractToken(req: Request, cookieName: string): string | null {
+export function extractAdminToken(req: Request): string | null {
+  return extractToken(req, ADMIN_COOKIE_NAME);
+}
+
+export function hashAdminTokenKey(kind: 'jti' | 'tok', rawValue: string): string {
+  return `${kind}:${crypto.createHash('sha256').update(rawValue).digest('hex')}`;
+}
+
+export async function cleanupExpiredRevokedAdminTokens(now = new Date()): Promise<number> {
+  const result = await prisma.revokedAdminToken.deleteMany({
+    where: { expiresAt: { lte: now } },
+  });
+  return result.count;
+}
+
+export async function revokeAdminToken(token: string | null | undefined): Promise<boolean> {
+  if (!token) return false;
+  let payload: JwtPayload;
+  try {
+    payload = jwt.verify(token, env.jwtSecret) as JwtPayload;
+  } catch {
+    return false;
+  }
+  if (payload.kind !== 'admin' || !payload.sub) return false;
+
+  const now = new Date();
+  const expiresAt = payload.exp ? new Date(payload.exp * 1000) : new Date(now.getTime() + 12 * 60 * 60 * 1000);
+  if (expiresAt <= now) {
+    return false;
+  }
+
+  const tokenKey = payload.jti
+    ? hashAdminTokenKey('jti', payload.jti)
+    : hashAdminTokenKey('tok', token);
+
+  await prisma.revokedAdminToken.upsert({
+    where: { tokenKey },
+    update: {
+      adminId: payload.sub,
+      expiresAt,
+      revokedAt: now,
+    },
+    create: {
+      tokenKey,
+      adminId: payload.sub,
+      expiresAt,
+      revokedAt: now,
+    },
+  });
+
+  await cleanupExpiredRevokedAdminTokens(now).catch((err) => {
+    console.warn('Expired admin token cleanup warning:', err);
+  });
+
+  return true;
+}
+
+export async function isAdminTokenRevoked(
+  token: string,
+  jti?: string,
+  now = new Date(),
+): Promise<boolean> {
+  const candidateKeys = [
+    ...(jti ? [hashAdminTokenKey('jti', jti)] : []),
+    hashAdminTokenKey('tok', token),
+  ];
+
+  const revoked = await prisma.revokedAdminToken.findFirst({
+    where: {
+      tokenKey: { in: candidateKeys },
+      expiresAt: { gt: now },
+    },
+    select: { tokenKey: true },
+  });
+  return Boolean(revoked);
+}
+
+export async function revokeAllAdminSessions(adminId: string): Promise<number> {
+  const updated = await prisma.adminUser.update({
+    where: { id: adminId },
+    data: { tokenVersion: { increment: 1 } },
+    select: { tokenVersion: true },
+  });
+  return updated.tokenVersion;
+}
+
+export function extractToken(req: Request, cookieName: string): string | null {
   const cookieToken = req.cookies?.[cookieName];
   if (typeof cookieToken === 'string' && cookieToken.length > 0) {
     return cookieToken;
@@ -60,9 +149,13 @@ export function signCustomerToken(userId: string, tokenVersion: number): string 
   );
 }
 
-export function signAdminToken(adminId: string, role: string): string {
+export function signAdminToken(
+  adminId: string,
+  role: string,
+  tokenVersion = 0,
+): string {
   return jwt.sign(
-    { sub: adminId, kind: 'admin', role },
+    { sub: adminId, kind: 'admin', role, tokenVersion, jti: crypto.randomUUID() },
     env.jwtSecret,
     { expiresIn: '12h' },
   );
@@ -179,20 +272,51 @@ export function requireAdminAuth(
       return;
     }
 
+    let payload: JwtPayload;
     try {
-      const payload = jwt.verify(token, env.jwtSecret) as JwtPayload;
-      if (payload.kind !== 'admin') {
-        res.status(403).json({ error: 'Unauthorized: admin privileges required.' });
-        return;
-      }
+      payload = jwt.verify(token, env.jwtSecret) as JwtPayload;
+    } catch {
+      res.status(401).json({ error: 'Invalid or expired admin token.' });
+      return;
+    }
 
+    if (payload.kind !== 'admin') {
+      res.status(403).json({ error: 'Unauthorized: admin privileges required.' });
+      return;
+    }
+
+    try {
       const admin = await prisma.adminUser.findUnique({
         where: { id: payload.sub },
-        select: { id: true, email: true, fullName: true, role: true, isActive: true },
+        select: {
+          id: true,
+          email: true,
+          fullName: true,
+          role: true,
+          tokenVersion: true,
+          isActive: true,
+        },
       });
 
       if (!admin || !admin.isActive) {
         res.status(403).json({ error: 'Admin account disabled or not found.' });
+        return;
+      }
+
+      if (payload.role && payload.role !== admin.role) {
+        res.status(403).json({ error: 'Administrator permissions changed. Please sign in again.' });
+        return;
+      }
+
+      const payloadTokenVersion =
+        typeof payload.tokenVersion === 'number' ? payload.tokenVersion : 0;
+      if (payloadTokenVersion !== (admin.tokenVersion ?? 0)) {
+        res.status(401).json({ error: 'Administrator session has been invalidated. Please sign in again.' });
+        return;
+      }
+
+      if (await isAdminTokenRevoked(token, payload.jti)) {
+        res.status(401).json({ error: 'Administrator session has been logged out. Please sign in again.' });
         return;
       }
 
@@ -208,8 +332,9 @@ export function requireAdminAuth(
         role: admin.role as AuthAdmin['role'],
       };
       next();
-    } catch {
-      res.status(401).json({ error: 'Invalid or expired admin token.' });
+    } catch (err) {
+      console.error('Admin session verification error:', err);
+      res.status(503).json({ error: 'Unable to verify administrator session. Please try again.' });
     }
   };
 }

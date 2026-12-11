@@ -18,6 +18,7 @@ vi.mock('../src/lib/prisma', () => ({
     },
     user: { findUnique: vi.fn() },
     adminUser: { findUnique: vi.fn() },
+    revokedAdminToken: { findFirst: vi.fn() },
   },
 }));
 
@@ -115,8 +116,10 @@ describe('invoice eligibility and access', () => {
       email: 'admin@example.test',
       fullName: 'Invoice Admin',
       role: 'ADMIN',
+      tokenVersion: 0,
       isActive: true,
     } as never);
+    vi.mocked(prisma.revokedAdminToken.findFirst).mockResolvedValue(null);
   });
 
   afterEach(() => {

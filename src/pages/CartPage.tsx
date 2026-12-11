@@ -9,11 +9,12 @@ import {
   Lock,
   ArrowLeft,
 } from 'lucide-react';
-import { useCart } from '../context/CartContext';
+import { useCart, MAX_CART_ITEM_QUANTITY } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 import { PinCodeChecker } from '../components/PinCodeChecker';
 import { PinLookupResult } from '../data/pincodes';
 import { formatINR } from '../utils/format';
+import { getPrimaryProductImage, handleProductImageError } from '../utils/productImages';
 
 export const CartPage: React.FC = () => {
   const {
@@ -111,8 +112,9 @@ export const CartPage: React.FC = () => {
                     className="h-28 w-full shrink-0 overflow-hidden rounded-2xl bg-[#07070a] sm:w-32"
                   >
                     <img
-                      src={product.images[0]}
+                      src={getPrimaryProductImage(product.images, product.categorySlug)}
                       alt={product.name}
+                      onError={(e) => handleProductImageError(e, product.categorySlug)}
                       className="h-full w-full object-cover"
                     />
                   </Link>
@@ -159,7 +161,7 @@ export const CartPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => updateQuantity(product.id, variant.id, quantity + 1)}
-                          disabled={quantity >= variant.stock}
+                          disabled={quantity >= Math.min(MAX_CART_ITEM_QUANTITY, variant.stock)}
                           aria-label="Increase quantity"
                           className="flex h-9 w-9 items-center justify-center text-zinc-300 hover:text-white disabled:opacity-40"
                         >

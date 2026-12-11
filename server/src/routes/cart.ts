@@ -7,18 +7,80 @@ import { validateBody } from '../middleware/validate';
 const router = Router();
 router.use(requireCustomerAuth);
 
+export const MAX_CART_ITEM_QUANTITY = 20;
+
+export function normalizeVariantId(raw?: string | null): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function normalizeMergeCartItems(
+  items: Array<{ productId: string; variantId?: string | null; quantity: number }>,
+): Array<{ productId: string; variantId: string | null; quantity: number }> {
+  const byKey = new Map<string, { productId: string; variantId: string | null; quantity: number }>();
+  for (const item of items) {
+    const productId = item.productId.trim();
+    if (!productId) continue;
+    const variantId = normalizeVariantId(item.variantId);
+    const qty = Math.min(MAX_CART_ITEM_QUANTITY, Math.max(1, Math.trunc(item.quantity)));
+    const key = `${productId}::${variantId ?? ''}`;
+    const existing = byKey.get(key);
+    if (existing) {
+      existing.quantity = Math.min(MAX_CART_ITEM_QUANTITY, existing.quantity + qty);
+    } else {
+      byKey.set(key, { productId, variantId, quantity: qty });
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+export function resolveTargetMergedQuantity(
+  existingQty: number,
+  incomingQty: number,
+  availableStock: number,
+): number {
+  const safeAvailable = Math.max(0, Math.trunc(availableStock));
+  const safeExisting = Math.max(0, Math.trunc(existingQty));
+  const safeIncoming = Math.max(1, Math.trunc(incomingQty));
+  return Math.min(MAX_CART_ITEM_QUANTITY, safeAvailable, safeExisting + safeIncoming);
+}
+
+class CartValidationError extends Error {
+  statusCode: number;
+  code: string;
+  constructor(message: string, statusCode: number, code: string) {
+    super(message);
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
+
+const optionalVariantIdSchema = z
+  .string()
+  .trim()
+  .transform((v) => (v.length > 0 ? v : null))
+  .optional()
+  .nullable();
+
 const addItemSchema = z.object({
-  productId: z.string().min(1),
-  variantId: z.string().min(1).optional().nullable(),
-  quantity: z.number().int().min(1).max(20).default(1),
+  productId: z.string().trim().min(1),
+  variantId: optionalVariantIdSchema,
+  quantity: z.number().int().min(1).max(MAX_CART_ITEM_QUANTITY).default(1),
 });
 
 const updateItemSchema = z.object({
-  quantity: z.number().int().min(0).max(20),
+  quantity: z.number().int().min(0).max(MAX_CART_ITEM_QUANTITY),
+});
+
+const mergeCartItemSchema = z.object({
+  productId: z.string().trim().min(1),
+  variantId: optionalVariantIdSchema,
+  quantity: z.coerce.number().int().min(1).max(1000).default(1),
 });
 
 const mergeCartSchema = z.object({
-  items: z.array(addItemSchema).max(50),
+  items: z.array(mergeCartItemSchema).max(50),
 });
 
 async function getHydratedCart(userId: string) {
@@ -92,9 +154,18 @@ async function getHydratedCart(userId: string) {
 }
 
 async function resolveAvailableStock(productId: string, variantId?: string | null) {
-  if (variantId) {
+  const product = await prisma.product.findFirst({
+    where: { id: productId, isActive: true, isArchived: false },
+    select: { id: true },
+  });
+  if (!product) {
+    return { valid: false as const, available: 0 };
+  }
+
+  const normalizedVariantId = normalizeVariantId(variantId);
+  if (normalizedVariantId) {
     const variant = await prisma.productVariant.findFirst({
-      where: { id: variantId, productId, isActive: true },
+      where: { id: normalizedVariantId, productId, isActive: true },
       include: { inventory: true },
     });
     if (!variant) return { valid: false as const, available: 0 };
@@ -119,7 +190,11 @@ router.get('/', async (req, res) => {
 // POST /api/cart/items
 router.post('/items', validateBody(addItemSchema), async (req, res) => {
   try {
-    const { productId, variantId, quantity } = req.body as z.infer<typeof addItemSchema>;
+    const { productId, variantId: rawVariantId, quantity } = req.body as z.infer<
+      typeof addItemSchema
+    >;
+    const variantId = normalizeVariantId(rawVariantId);
+
     const product = await prisma.product.findFirst({
       where: { id: productId, isActive: true, isArchived: false },
     });
@@ -141,40 +216,63 @@ router.post('/items', validateBody(addItemSchema), async (req, res) => {
     }
 
     const userId = req.customer!.id;
-    const cart =
-      (await prisma.cart.findUnique({ where: { userId } })) ??
-      (await prisma.cart.create({ data: { userId } }));
+    await prisma.$transaction(async (tx) => {
+      const cart =
+        (await tx.cart.findUnique({ where: { userId } })) ??
+        (await tx.cart.create({ data: { userId } }));
 
-    const existingItem = await prisma.cartItem.findFirst({
-      where: { cartId: cart.id, productId, variantId: variantId ?? null },
-    });
+      const existingItems = await tx.cartItem.findMany({
+        where: { cartId: cart.id, productId, variantId },
+        orderBy: { createdAt: 'asc' },
+      });
 
-    if (existingItem) {
-      const nextQty = existingItem.quantity + quantity;
-      if (nextQty > stockCheck.available) {
-        res.status(409).json({
-          error: `Cannot exceed available stock (${stockCheck.available} unit(s)).`,
-        });
-        return;
+      const existingQty = existingItems.reduce((sum, item) => sum + item.quantity, 0);
+      const nextQty = existingQty + quantity;
+      if (nextQty > MAX_CART_ITEM_QUANTITY) {
+        throw new CartValidationError(
+          `Maximum ${MAX_CART_ITEM_QUANTITY} unit(s) allowed per item in your cart.`,
+          400,
+          'MAX_CART_QUANTITY_EXCEEDED',
+        );
       }
-      await prisma.cartItem.update({
-        where: { id: existingItem.id },
-        data: { quantity: nextQty },
-      });
-    } else {
-      await prisma.cartItem.create({
-        data: {
-          cartId: cart.id,
-          productId,
-          variantId: variantId ?? null,
-          quantity,
-        },
-      });
-    }
+      if (nextQty > stockCheck.available) {
+        throw new CartValidationError(
+          `Cannot exceed available stock (${stockCheck.available} unit(s)).`,
+          409,
+          'INSUFFICIENT_STOCK',
+        );
+      }
+
+      if (existingItems.length > 0) {
+        const primary = existingItems[0];
+        await tx.cartItem.update({
+          where: { id: primary.id },
+          data: { quantity: nextQty },
+        });
+        if (existingItems.length > 1) {
+          await tx.cartItem.deleteMany({
+            where: { id: { in: existingItems.slice(1).map((i) => i.id) } },
+          });
+        }
+      } else {
+        await tx.cartItem.create({
+          data: {
+            cartId: cart.id,
+            productId,
+            variantId,
+            quantity: nextQty,
+          },
+        });
+      }
+    });
 
     const updated = await getHydratedCart(userId);
     res.status(201).json({ cart: updated });
   } catch (err) {
+    if (err instanceof CartValidationError) {
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
+      return;
+    }
     console.error('Add to cart error:', err);
     res.status(500).json({ error: 'Unable to update cart.' });
   }
@@ -248,42 +346,56 @@ router.delete('/', async (req, res) => {
 router.post('/merge', validateBody(mergeCartSchema), async (req, res) => {
   try {
     const { items } = req.body as z.infer<typeof mergeCartSchema>;
+    const normalizedItems = normalizeMergeCartItems(items);
     const userId = req.customer!.id;
-    const cart =
-      (await prisma.cart.findUnique({ where: { userId } })) ??
-      (await prisma.cart.create({ data: { userId } }));
 
-    for (const incoming of items) {
-      const stockCheck = await resolveAvailableStock(incoming.productId, incoming.variantId);
-      if (!stockCheck.valid || stockCheck.available <= 0) continue;
+    await prisma.$transaction(async (tx) => {
+      const cart =
+        (await tx.cart.findUnique({ where: { userId } })) ??
+        (await tx.cart.create({ data: { userId } }));
 
-      const existing = await prisma.cartItem.findFirst({
-        where: {
-          cartId: cart.id,
-          productId: incoming.productId,
-          variantId: incoming.variantId ?? null,
-        },
-      });
-      const targetQty = Math.min(
-        stockCheck.available,
-        (existing?.quantity ?? 0) + incoming.quantity,
-      );
-      if (existing) {
-        await prisma.cartItem.update({
-          where: { id: existing.id },
-          data: { quantity: targetQty },
-        });
-      } else {
-        await prisma.cartItem.create({
-          data: {
+      for (const incoming of normalizedItems) {
+        const stockCheck = await resolveAvailableStock(incoming.productId, incoming.variantId);
+        if (!stockCheck.valid || stockCheck.available <= 0) continue;
+
+        const existingRows = await tx.cartItem.findMany({
+          where: {
             cartId: cart.id,
             productId: incoming.productId,
-            variantId: incoming.variantId ?? null,
-            quantity: targetQty,
+            variantId: incoming.variantId,
           },
+          orderBy: { createdAt: 'asc' },
         });
+        const existingQty = existingRows.reduce((sum, r) => sum + r.quantity, 0);
+        const targetQty = resolveTargetMergedQuantity(
+          existingQty,
+          incoming.quantity,
+          stockCheck.available,
+        );
+        if (targetQty <= 0) continue;
+
+        if (existingRows.length > 0) {
+          await tx.cartItem.update({
+            where: { id: existingRows[0].id },
+            data: { quantity: targetQty },
+          });
+          if (existingRows.length > 1) {
+            await tx.cartItem.deleteMany({
+              where: { id: { in: existingRows.slice(1).map((r) => r.id) } },
+            });
+          }
+        } else {
+          await tx.cartItem.create({
+            data: {
+              cartId: cart.id,
+              productId: incoming.productId,
+              variantId: incoming.variantId,
+              quantity: targetQty,
+            },
+          });
+        }
       }
-    }
+    });
 
     const updated = await getHydratedCart(userId);
     res.json({ cart: updated });

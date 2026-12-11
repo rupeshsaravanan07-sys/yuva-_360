@@ -5,7 +5,10 @@ import { prisma } from '../lib/prisma';
 import { env } from '../config/env';
 import {
   ADMIN_COOKIE_NAME,
+  extractAdminToken,
   requireAdminAuth,
+  revokeAdminToken,
+  revokeAllAdminSessions,
   signAdminToken,
 } from '../middleware/auth';
 import { validateBody } from '../middleware/validate';
@@ -30,6 +33,7 @@ router.post('/login', authRateLimiter, validateBody(adminLoginSchema), async (re
         fullName: true,
         passwordHash: true,
         role: true,
+        tokenVersion: true,
         isActive: true,
       },
     });
@@ -49,7 +53,7 @@ router.post('/login', authRateLimiter, validateBody(adminLoginSchema), async (re
       return;
     }
 
-    const token = signAdminToken(admin.id, admin.role);
+    const token = signAdminToken(admin.id, admin.role, admin.tokenVersion);
     res.cookie(ADMIN_COOKIE_NAME, token, {
       httpOnly: true,
       sameSite: 'lax',
@@ -74,10 +78,43 @@ router.post('/login', authRateLimiter, validateBody(adminLoginSchema), async (re
 });
 
 // POST /api/admin/auth/logout
-router.post('/logout', (_req, res) => {
-  res.clearCookie(ADMIN_COOKIE_NAME, { path: '/' });
-  res.json({ message: 'Admin logged out.' });
+router.post('/logout', async (req, res) => {
+  const token = extractAdminToken(req);
+  res.clearCookie(ADMIN_COOKIE_NAME, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: env.isProd,
+    path: '/',
+  });
+  try {
+    await revokeAdminToken(token);
+    res.json({ message: 'Admin logged out.' });
+  } catch (err) {
+    console.error('Admin logout revocation error:', err);
+    res.status(503).json({ error: 'Unable to revoke administrator session right now.' });
+  }
 });
+
+// POST /api/admin/auth/logout-all (Invalidates all sessions globally via AdminUser.tokenVersion)
+router.post(
+  '/logout-all',
+  requireAdminAuth(['SUPER_ADMIN', 'ADMIN', 'DELIVERY_STAFF']),
+  async (req, res) => {
+    res.clearCookie(ADMIN_COOKIE_NAME, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: env.isProd,
+      path: '/',
+    });
+    try {
+      await revokeAllAdminSessions(req.admin!.id);
+      res.json({ message: 'All administrator sessions have been logged out.' });
+    } catch (err) {
+      console.error('Admin logout-all error:', err);
+      res.status(503).json({ error: 'Unable to invalidate all administrator sessions right now.' });
+    }
+  },
+);
 
 // GET /api/admin/auth/me
 router.get(

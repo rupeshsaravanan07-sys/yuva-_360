@@ -14,7 +14,7 @@ import { SAMPLE_REVIEWS } from '../data/reviews';
 import { ProductPhotoStage } from '../components/ProductPhotoStage';
 import { PinCodeChecker } from '../components/PinCodeChecker';
 import { ProductCard } from '../components/ProductCard';
-import { useCart } from '../context/CartContext';
+import { useCart, MAX_CART_ITEM_QUANTITY } from '../context/CartContext';
 import { useCatalog } from '../context/CatalogContext';
 import { formatINR, getDiscountPercent } from '../utils/format';
 
@@ -82,6 +82,7 @@ export const ProductDetailPage: React.FC = () => {
   const unitOriginal = Math.max(unitPrice, product.originalPrice + (activeVariant?.priceDelta ?? 0));
   const discount = getDiscountPercent(unitPrice, unitOriginal);
   const maxStock = activeVariant?.stock ?? 0;
+  const maxSelectableQty = Math.min(MAX_CART_ITEM_QUANTITY, maxStock);
   const outOfStock = maxStock <= 0;
 
   const productReviews = SAMPLE_REVIEWS.filter(
@@ -123,6 +124,7 @@ export const ProductDetailPage: React.FC = () => {
               key={product.id}
               images={product.images}
               productName={product.name}
+              categorySlug={product.categorySlug}
               badgeText="Click or Hover to Zoom"
               className="h-[420px] sm:h-[540px]"
             />
@@ -199,7 +201,9 @@ export const ProductDetailPage: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setSelectedVariantId(v.id);
-                        setQuantity((q) => Math.max(1, Math.min(q, Math.max(1, v.stock))));
+                        setQuantity((q) =>
+                          Math.max(1, Math.min(q, MAX_CART_ITEM_QUANTITY, Math.max(1, v.stock))),
+                        );
                       }}
                       className={`rounded-2xl border px-4 py-2.5 text-left text-xs transition ${
                         selected
@@ -237,8 +241,8 @@ export const ProductDetailPage: React.FC = () => {
                   </span>
                   <button
                     type="button"
-                    disabled={outOfStock || quantity >= maxStock}
-                    onClick={() => setQuantity((q) => Math.min(maxStock, q + 1))}
+                    disabled={outOfStock || quantity >= maxSelectableQty}
+                    onClick={() => setQuantity((q) => Math.min(maxSelectableQty, q + 1))}
                     aria-label="Increase quantity"
                     className="flex h-10 w-10 items-center justify-center rounded-full text-zinc-300 hover:bg-white/10 disabled:opacity-40"
                   >
