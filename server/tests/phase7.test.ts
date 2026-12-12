@@ -142,7 +142,7 @@ describe('Phase 7 — Return Policy, Customer Returns, Razorpay/COD Refunds, Exc
     const cod = await request(app)
       .post('/api/checkout/cod')
       .set('Authorization', `Bearer ${custToken}`)
-      .send({ addressId: addrId, idempotencyKey: `p7-cod-${Date.now()}-${Math.random()}` });
+      .send({ addressId: addrId, idempotencyKey: `p7-cod-${Date.now()}-${Math.random()}`, codAdvanceAcknowledged: true });
     expect(cod.status).toBe(201);
     const ord = cod.body.order;
     createdOrderIds.push(ord.id);
@@ -189,7 +189,7 @@ describe('Phase 7 — Return Policy, Customer Returns, Razorpay/COD Refunds, Exc
     const pendingOrd = await request(app)
       .post('/api/checkout/cod')
       .set('Authorization', `Bearer ${custToken}`)
-      .send({ addressId: addrId, idempotencyKey: `p7-pend-${Date.now()}` });
+      .send({ addressId: addrId, idempotencyKey: `p7-pend-${Date.now()}`, codAdvanceAcknowledged: true });
     createdOrderIds.push(pendingOrd.body.order.id);
 
     const earlyRet = await request(app)

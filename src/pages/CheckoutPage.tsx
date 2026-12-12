@@ -20,6 +20,12 @@ import {
   launchRazorpayCheckoutModal,
   RazorpayOrderSession,
 } from '../utils/razorpayCheckout';
+import {
+  calculateCodAdvanceBreakdown,
+  canSubmitCheckoutOrder,
+  formatCodINR,
+  resolvePaymentMethodSelection,
+} from '../utils/codAdvance';
 
 interface AddressRecord {
   id: string;
@@ -60,6 +66,9 @@ interface QuotePreview {
     totalAmount: number;
     globalCodEnabled?: boolean;
     codEligible: boolean;
+    codAdvancePercentage?: number;
+    codAdvanceAmount?: number;
+    codRemainingAmount?: number;
     expectedDeliveryDate: string;
   };
 }
@@ -83,6 +92,7 @@ export const CheckoutPage: React.FC = () => {
   const [quote, setQuote] = useState<QuotePreview | null>(null);
   const [quoteError, setQuoteError] = useState<string | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<'RAZORPAY' | 'COD'>('RAZORPAY');
+  const [codAdvanceAcknowledged, setCodAdvanceAcknowledged] = useState(false);
   const [codEnabled, setCodEnabled] = useState(false);
   const [codConfigLoaded, setCodConfigLoaded] = useState(false);
   const [razorpayConfigured, setRazorpayConfigured] = useState(false);
@@ -112,6 +122,21 @@ export const CheckoutPage: React.FC = () => {
     useState<PendingRazorpaySession | null>(null);
   const idempotencyKeyRef = useRef<string>(createIdempotencyKey());
 
+  const selectPaymentMethod = useCallback(
+    (nextMethod: 'RAZORPAY' | 'COD') => {
+      setSubmitError(null);
+      setPaymentNotice(null);
+      if (nextMethod !== paymentMethod) {
+        const nextState = resolvePaymentMethodSelection(nextMethod);
+        setPaymentMethod(nextState.paymentMethod);
+        setCodAdvanceAcknowledged(nextState.codAdvanceAcknowledged);
+      } else {
+        setPaymentMethod(nextMethod);
+      }
+    },
+    [paymentMethod],
+  );
+
   const fetchConfigAndAddresses = useCallback(async () => {
     try {
       const [cfgRes, addrRes] = await Promise.all([
@@ -132,8 +157,10 @@ export const CheckoutPage: React.FC = () => {
         );
         if (rzpOk) {
           setPaymentMethod('RAZORPAY');
+          setCodAdvanceAcknowledged(false);
         } else if (codOk) {
           setPaymentMethod('COD');
+          setCodAdvanceAcknowledged(false);
         }
       } else {
         setCodEnabled(false);
@@ -186,6 +213,7 @@ export const CheckoutPage: React.FC = () => {
         }
         if (!data.breakdown.codEligible && razorpayConfigured) {
           setPaymentMethod('RAZORPAY');
+          setCodAdvanceAcknowledged(false);
         }
       } catch {
         if (!cancelled) setQuoteError('Unable to reach checkout server.');
@@ -200,8 +228,15 @@ export const CheckoutPage: React.FC = () => {
     setPendingRazorpayOrder(null);
     setPaymentNotice(null);
     setSubmitError(null);
+    setCodAdvanceAcknowledged(false);
     idempotencyKeyRef.current = createIdempotencyKey();
   }, [selectedAddressId, cartLines.length]);
+
+  useEffect(() => {
+    if (paymentMethod !== 'COD') {
+      setCodAdvanceAcknowledged(false);
+    }
+  }, [paymentMethod]);
 
   if (authLoading) {
     return (
@@ -272,6 +307,11 @@ export const CheckoutPage: React.FC = () => {
               : 'Cash on Delivery is unavailable for this order.',
           );
         }
+        if (!codAdvanceAcknowledged) {
+          throw new Error(
+            'Please acknowledge the 30% Cash on Delivery advance requirement before confirming your order.',
+          );
+        }
         if (pendingRazorpayOrder) {
           idempotencyKeyRef.current = createIdempotencyKey();
           setPendingRazorpayOrder(null);
@@ -283,12 +323,14 @@ export const CheckoutPage: React.FC = () => {
           body: JSON.stringify({
             addressId: selectedAddressId,
             idempotencyKey: idempotencyKeyRef.current,
+            codAdvanceAcknowledged: true,
           }),
         });
         const data = await res.json();
         if (!res.ok) {
           if (data.code === 'COD_DISABLED') {
             setCodEnabled(false);
+            setCodAdvanceAcknowledged(false);
             if (razorpayConfigured) setPaymentMethod('RAZORPAY');
           }
           throw new Error(data.error || 'COD order could not be placed.');
@@ -516,7 +558,7 @@ export const CheckoutPage: React.FC = () => {
               <div className="mt-4 space-y-3">
                 <button
                   type="button"
-                  onClick={() => setPaymentMethod('RAZORPAY')}
+                  onClick={() => selectPaymentMethod('RAZORPAY')}
                   disabled={!razorpayConfigured}
                   className={`flex w-full items-start justify-between gap-4 rounded-2xl border p-4 text-left transition ${
                     paymentMethod === 'RAZORPAY' && razorpayConfigured
@@ -544,7 +586,7 @@ export const CheckoutPage: React.FC = () => {
                 <button
                   type="button"
                   disabled={!codConfigLoaded || !codEnabled || Boolean(quote && !quote.breakdown.codEligible)}
-                  onClick={() => setPaymentMethod('COD')}
+                  onClick={() => selectPaymentMethod('COD')}
                   className={`flex w-full items-start justify-between gap-4 rounded-2xl border p-4 text-left transition ${
                     paymentMethod === 'COD' && codEnabled
                       ? 'border-[#C8FF00] bg-[#C8FF00]/10'
@@ -562,11 +604,87 @@ export const CheckoutPage: React.FC = () => {
                             ? 'Cash on Delivery is currently disabled by the store administrator. Please use Razorpay online payment.'
                             : quote && !quote.breakdown.codEligible
                               ? `COD is unavailable for PIN ${quote.rate.pincode}.`
-                              : 'Pay cash directly to our own delivery rider upon arrival.'}
+                              : 'Pay 30% advance via WhatsApp arrangement and remaining balance upon arrival.'}
                       </p>
                     </div>
                   </div>
                 </button>
+
+                {paymentMethod === 'COD' && codConfigLoaded && codEnabled && (!quote || quote.breakdown.codEligible) && (() => {
+                  const codAdvance = quote ? calculateCodAdvanceBreakdown(quote.breakdown.totalAmount) : null;
+                  return (
+                    <div
+                      data-testid="cod-advance-notice"
+                      className="mt-2 space-y-4 rounded-2xl border border-[#C8FF00]/35 bg-[#081022]/90 p-5"
+                    >
+                      <div>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono-label text-[10px] font-bold tracking-[0.18em] text-[#38BDF8] uppercase">
+                            // COD Advance Requirement
+                          </span>
+                          <span className="rounded-full border border-[#C8FF00]/40 bg-[#C8FF00]/10 px-2.5 py-0.5 text-[10px] font-bold tracking-wider text-[#C8FF00] uppercase">
+                            30% Advance
+                          </span>
+                        </div>
+                        <h3 className="mt-2 text-sm font-bold text-white">
+                          Cash on Delivery Requires a 30% Advance Payment
+                        </h3>
+                        <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+                          Cash on Delivery requires a 30% advance of your final payable order total before dispatch. This advance is not collected through Razorpay or paid online here — after placing your COD order, the Yuva360 team will contact you via WhatsApp to arrange the 30% advance.
+                        </p>
+                      </div>
+
+                      {codAdvance ? (
+                        <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-slate-300/15 bg-[#060913]/80 p-3.5 text-xs sm:grid-cols-3">
+                          <div>
+                            <div className="text-[11px] text-slate-400">Full Order Total</div>
+                            <div
+                              data-testid="cod-full-total"
+                              className="mt-1 text-base font-bold tabular-nums text-white"
+                            >
+                              {formatCodINR(codAdvance.totalAmount)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-slate-400">30% Advance Required</div>
+                            <div
+                              data-testid="cod-advance-amount"
+                              className="mt-1 text-base font-extrabold tabular-nums text-[#C8FF00]"
+                            >
+                              {formatCodINR(codAdvance.advanceAmount)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-slate-400">Balance on Delivery</div>
+                            <div className="mt-1 text-base font-semibold tabular-nums text-slate-200">
+                              {formatCodINR(codAdvance.remainingAmount)}
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="rounded-xl border border-slate-300/15 bg-[#060913]/60 px-3.5 py-2.5 text-xs text-slate-300">
+                          Select a serviceable Tamil Nadu delivery address above to calculate your exact 30% advance amount.
+                        </p>
+                      )}
+
+                      <label
+                        htmlFor="cod-advance-acknowledgement"
+                        className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-300/15 bg-[#0b1326]/80 p-3.5 text-xs leading-relaxed text-slate-200 transition hover:border-[#C8FF00]/45"
+                      >
+                        <input
+                          id="cod-advance-acknowledgement"
+                          type="checkbox"
+                          checked={codAdvanceAcknowledged}
+                          onChange={(e) => setCodAdvanceAcknowledged(e.target.checked)}
+                          className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[#C8FF00]"
+                        />
+                        <span>
+                          I understand that Cash on Delivery requires a 30% advance payment of my order total. The Yuva360 team will contact me through WhatsApp to arrange collection of this advance.
+                        </span>
+                      </label>
+                    </div>
+                  );
+                })()}
               </div>
             </section>
           </div>
@@ -708,10 +826,16 @@ export const CheckoutPage: React.FC = () => {
               <button
                 type="button"
                 disabled={
-                  submitting ||
-                  !quote ||
-                  (paymentMethod === 'RAZORPAY' && !razorpayConfigured) ||
-                  (paymentMethod === 'COD' && (!codConfigLoaded || !codEnabled || !quote.breakdown.codEligible))
+                  !canSubmitCheckoutOrder({
+                    submitting,
+                    hasQuote: Boolean(quote),
+                    paymentMethod,
+                    razorpayConfigured,
+                    codConfigLoaded,
+                    codEnabled,
+                    codEligible: Boolean(quote?.breakdown.codEligible),
+                    codAdvanceAcknowledged,
+                  })
                 }
                 onClick={handlePlaceOrder}
                 className="mt-6 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#C8FF00] px-6 py-4 text-xs font-extrabold tracking-wider text-black uppercase transition hover:bg-[#d8ff4d] disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-zinc-500"
@@ -725,6 +849,16 @@ export const CheckoutPage: React.FC = () => {
                       : 'Pay Securely with Razorpay'
                     : 'Confirm COD Order'}
               </button>
+
+              {paymentMethod === 'COD' &&
+                codConfigLoaded &&
+                codEnabled &&
+                quote?.breakdown.codEligible &&
+                !codAdvanceAcknowledged && (
+                  <p className="mt-2.5 text-center text-[11px] text-amber-300/90">
+                    Please tick the 30% COD advance acknowledgement checkbox to confirm your COD order.
+                  </p>
+                )}
 
               <p className="mt-3 flex items-center justify-center gap-1.5 text-[11px] text-zinc-500">
                 <ShieldCheck className="h-3.5 w-3.5 text-[#C8FF00]" />

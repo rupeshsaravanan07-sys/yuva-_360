@@ -182,7 +182,7 @@ describe('Phase 4 — Admin Dashboard, Product CRUD, Order Transitions & Reports
     const cod = await request(app)
       .post('/api/checkout/cod')
       .set('Authorization', `Bearer ${custToken}`)
-      .send({ addressId, idempotencyKey: `p4-cod-${Date.now()}` });
+      .send({ addressId, idempotencyKey: `p4-cod-${Date.now()}`, codAdvanceAcknowledged: true });
     expect(cod.status).toBe(201);
     orderId = cod.body.order.id;
 

@@ -346,7 +346,7 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
     const codThanjavur = await request(app)
       .post('/api/checkout/cod')
       .set('Authorization', `Bearer ${token1}`)
-      .send({ addressId: addrThanjavurId });
+      .send({ addressId: addrThanjavurId, codAdvanceAcknowledged: true });
     expect(codThanjavur.status).toBe(422);
   });
 
@@ -355,7 +355,7 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
     const cod1 = await request(app)
       .post('/api/checkout/cod')
       .set('Authorization', `Bearer ${token1}`)
-      .send({ addressId: addrChennaiId, idempotencyKey: idempKey });
+      .send({ addressId: addrChennaiId, idempotencyKey: idempKey, codAdvanceAcknowledged: true });
 
     expect(cod1.status).toBe(201);
     expect(cod1.body.order.status).toBe('CONFIRMED');
@@ -370,7 +370,7 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
     const codDup = await request(app)
       .post('/api/checkout/cod')
       .set('Authorization', `Bearer ${token1}`)
-      .send({ addressId: addrChennaiId, idempotencyKey: idempKey });
+      .send({ addressId: addrChennaiId, idempotencyKey: idempKey, codAdvanceAcknowledged: true });
     expect(codDup.status).toBe(200);
     expect(codDup.body.deduplicated).toBe(true);
     expect(codDup.body.order.id).toBe(cod1.body.order.id);
@@ -1382,11 +1382,11 @@ describe('Phase 3 — Checkout, Razorpay Verification, COD, Webhooks & Atomic In
       request(app)
         .post('/api/checkout/cod')
         .set('Authorization', `Bearer ${token1}`)
-        .send({ addressId: addrChennaiId, idempotencyKey: `conc-1-${Date.now()}` }),
+        .send({ addressId: addrChennaiId, idempotencyKey: `conc-1-${Date.now()}`, codAdvanceAcknowledged: true }),
       request(app)
         .post('/api/checkout/cod')
         .set('Authorization', `Bearer ${token2}`)
-        .send({ addressId: addrUser2Id, idempotencyKey: `conc-2-${Date.now()}` }),
+        .send({ addressId: addrUser2Id, idempotencyKey: `conc-2-${Date.now()}`, codAdvanceAcknowledged: true }),
     ]);
 
     const statuses = [res1.status, res2.status].sort();

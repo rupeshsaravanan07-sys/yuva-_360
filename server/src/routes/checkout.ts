@@ -13,6 +13,7 @@ import { validateBody } from '../middleware/validate';
 import {
   CheckoutError,
   buildCheckoutQuote,
+  calculateCodAdvanceSummary,
   finalizeRazorpayPayment,
   generateInvoiceNumber,
   generateOrderNumber,
@@ -136,6 +137,10 @@ const previewSchema = z.object({
 const placeOrderSchema = z.object({
   addressId: z.string().min(1, 'Delivery address is required'),
   idempotencyKey: z.string().trim().min(8).max(120).optional(),
+});
+
+const codOrderSchema = placeOrderSchema.extend({
+  codAdvanceAcknowledged: z.boolean().optional(),
 });
 
 const verifyRazorpaySchema = z.object({
@@ -853,10 +858,21 @@ router.post('/preview', requireCustomerAuth, validateBody(previewSchema), async 
 });
 
 // POST /api/checkout/cod
-router.post('/cod', requireCustomerAuth, validateBody(placeOrderSchema), async (req, res) => {
+router.post('/cod', requireCustomerAuth, validateBody(codOrderSchema), async (req, res) => {
   try {
     const userId = req.customer!.id;
-    const { addressId, idempotencyKey } = req.body as z.infer<typeof placeOrderSchema>;
+    const {
+      addressId,
+      idempotencyKey,
+      codAdvanceAcknowledged,
+    } = req.body as z.infer<typeof codOrderSchema>;
+    if (codAdvanceAcknowledged !== true) {
+      throw new CheckoutError(
+        'Cash on Delivery requires acknowledging the 30% advance payment policy before placing your order.',
+        400,
+        'COD_ADVANCE_ACKNOWLEDGEMENT_REQUIRED',
+      );
+    }
     const headerKey = req.header('Idempotency-Key')?.trim();
     const effectiveKey = idempotencyKey || headerKey || undefined;
 
@@ -905,6 +921,7 @@ router.post('/cod', requireCustomerAuth, validateBody(placeOrderSchema), async (
 
     const orderNumber = generateOrderNumber();
     const invoiceNumber = generateInvoiceNumber();
+    const codAdvance = calculateCodAdvanceSummary(quote.breakdown.totalAmount);
     const shippingSnapshot = JSON.stringify({
       recipientName: quote.address.recipientName,
       phone: quote.address.phone,
@@ -975,7 +992,7 @@ router.post('/cod', requireCustomerAuth, validateBody(placeOrderSchema), async (
         previousStatus: null,
         newStatus: 'ORDER_PLACED',
         changedByRole: 'CUSTOMER',
-        note: 'Order placed via Cash on Delivery',
+        note: `Order placed via Cash on Delivery — 30% advance requirement (₹${codAdvance.advanceAmount} of ₹${codAdvance.totalAmount}) acknowledged; pending manual WhatsApp arrangement`,
       });
 
       // Clear customer cart
@@ -991,7 +1008,14 @@ router.post('/cod', requireCustomerAuth, validateBody(placeOrderSchema), async (
       console.error('Email COD confirmation dispatch failed:', err);
     });
 
-    res.status(201).json({ order });
+    res.status(201).json({
+      order,
+      codAdvance: {
+        ...codAdvance,
+        collectionMethod: 'MANUAL_WHATSAPP',
+        status: 'PENDING_OWNER_CONTACT',
+      },
+    });
   } catch (err) {
     handleCheckoutError(err, res);
   }

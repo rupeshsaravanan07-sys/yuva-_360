@@ -5,6 +5,27 @@ import type { RazorpayMode } from '../config/razorpayConfig';
 import { notifyOrderConfirmation } from './notificationService';
 import { getStorePaymentSettings } from './paymentSettingsService';
 
+export const COD_ADVANCE_PERCENTAGE = 30;
+
+export function calculateCodAdvanceSummary(totalAmount: number): {
+  percentage: number;
+  totalAmount: number;
+  advanceAmount: number;
+  remainingAmount: number;
+} {
+  const safeTotal = Number.isFinite(totalAmount) && totalAmount > 0 ? totalAmount : 0;
+  const totalPaise = Math.round(safeTotal * 100);
+  const advancePaise = Math.round(totalPaise * 0.3);
+  const remainingPaise = Math.max(0, totalPaise - advancePaise);
+
+  return {
+    percentage: COD_ADVANCE_PERCENTAGE,
+    totalAmount: totalPaise / 100,
+    advanceAmount: advancePaise / 100,
+    remainingAmount: remainingPaise / 100,
+  };
+}
+
 export async function recordOrderStatusHistory(
   tx: Prisma.TransactionClient,
   params: {
@@ -226,6 +247,7 @@ export async function buildCheckoutQuote(userId: string, addressId?: string, raw
   const deliveryCharge = rate.deliveryCharge;
   const taxAmount = 0; // Product prices are tax-inclusive per storefront pricing; adjustable in admin later
   const totalAmount = subtotal + deliveryCharge + taxAmount;
+  const codAdvance = calculateCodAdvanceSummary(totalAmount);
 
   const expectedDeliveryDate = new Date();
   expectedDeliveryDate.setDate(expectedDeliveryDate.getDate() + rate.estimatedDaysMax);
@@ -242,6 +264,9 @@ export async function buildCheckoutQuote(userId: string, addressId?: string, raw
       totalAmount,
       globalCodEnabled: paymentSettings.codEnabled,
       codEligible: paymentSettings.codEnabled && rate.codAvailable,
+      codAdvancePercentage: codAdvance.percentage,
+      codAdvanceAmount: codAdvance.advanceAmount,
+      codRemainingAmount: codAdvance.remainingAmount,
       expectedDeliveryDate: expectedDeliveryDate.toISOString(),
     },
   };

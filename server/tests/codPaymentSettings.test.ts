@@ -359,27 +359,46 @@ describe('Admin-Controlled Cash on Delivery (COD) Settings & Enforcement (Mocked
     expect(previewRes.body.breakdown.globalCodEnabled).toBe(false);
     expect(previewRes.body.breakdown.codEligible).toBe(false);
 
-    // Direct API call to POST /api/checkout/cod is rejected
+    // Direct API call to POST /api/checkout/cod is rejected when COD is disabled
     const directCodRes = await request(app)
       .post('/api/checkout/cod')
       .set('Authorization', `Bearer ${customerToken}`)
-      .send({ addressId: 'addr-1', idempotencyKey: 'cod-blocked-key-1234' });
+      .send({ addressId: 'addr-1', idempotencyKey: 'cod-blocked-key-1234', codAdvanceAcknowledged: true });
     expect(directCodRes.status).toBe(409);
     expect(directCodRes.body.code).toBe('COD_DISABLED');
     expect(sharedState.txCreateCalls).toBe(0);
 
-    // Re-enable COD -> checkout reflects true and COD order creation succeeds
+    // Re-enable COD -> preview includes authoritative 30% advance & COD order creation requires acknowledgement
     await request(app)
       .put('/api/admin/payment-settings')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ codEnabled: true });
 
+    const enabledPreviewRes = await request(app)
+      .post('/api/checkout/preview')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ addressId: 'addr-1' });
+    expect(enabledPreviewRes.status).toBe(200);
+    expect(enabledPreviewRes.body.breakdown.totalAmount).toBe(3580);
+    expect(enabledPreviewRes.body.breakdown.codAdvancePercentage).toBe(30);
+    expect(enabledPreviewRes.body.breakdown.codAdvanceAmount).toBe(1074);
+    expect(enabledPreviewRes.body.breakdown.codRemainingAmount).toBe(2506);
+
     const enabledCodRes = await request(app)
       .post('/api/checkout/cod')
       .set('Authorization', `Bearer ${customerToken}`)
-      .send({ addressId: 'addr-1', idempotencyKey: 'cod-allowed-key-1234' });
+      .send({ addressId: 'addr-1', idempotencyKey: 'cod-allowed-key-1234', codAdvanceAcknowledged: true });
     expect(enabledCodRes.status).toBe(201);
     expect(enabledCodRes.body.order.paymentMethod).toBe('COD');
+    expect(enabledCodRes.body.order.paymentStatus).toBe('COD_PENDING_COLLECTION');
+    expect(enabledCodRes.body.codAdvance).toEqual({
+      percentage: 30,
+      totalAmount: 3580,
+      advanceAmount: 1074,
+      remainingAmount: 2506,
+      collectionMethod: 'MANUAL_WHATSAPP',
+      status: 'PENDING_OWNER_CONTACT',
+    });
     expect(sharedState.txCreateCalls).toBe(1);
   });
 
@@ -390,7 +409,7 @@ describe('Admin-Controlled Cash on Delivery (COD) Settings & Enforcement (Mocked
     const codOrderRes = await request(app)
       .post('/api/checkout/cod')
       .set('Authorization', `Bearer ${customerToken}`)
-      .send({ addressId: 'addr-1', idempotencyKey: 'hist-cod-key-1234' });
+      .send({ addressId: 'addr-1', idempotencyKey: 'hist-cod-key-1234', codAdvanceAcknowledged: true });
     expect(codOrderRes.status).toBe(201);
     const historicalId = codOrderRes.body.order.id as string;
 
@@ -450,7 +469,7 @@ describe('Admin-Controlled Cash on Delivery (COD) Settings & Enforcement (Mocked
     const codRejectedAfterRestart = await request(restartedApp)
       .post('/api/checkout/cod')
       .set('Authorization', `Bearer ${customerToken}`)
-      .send({ addressId: 'addr-1', idempotencyKey: 'after-restart-cod-1234' });
+      .send({ addressId: 'addr-1', idempotencyKey: 'after-restart-cod-1234', codAdvanceAcknowledged: true });
     expect(codRejectedAfterRestart.status).toBe(409);
     expect(codRejectedAfterRestart.body.code).toBe('COD_DISABLED');
 
@@ -461,8 +480,68 @@ describe('Admin-Controlled Cash on Delivery (COD) Settings & Enforcement (Mocked
     const dbDownCod = await request(restartedApp)
       .post('/api/checkout/cod')
       .set('Authorization', `Bearer ${customerToken}`)
-      .send({ addressId: 'addr-1', idempotencyKey: 'db-down-cod-1234' });
+      .send({ addressId: 'addr-1', idempotencyKey: 'db-down-cod-1234', codAdvanceAcknowledged: true });
     expect(dbDownCod.status).toBe(503);
     expect(sharedState.txCreateCalls).toBe(0);
+  });
+
+  it('9 & 10. Rejects COD requests missing or falsifying 30% advance acknowledgement without creating orders or marking payment paid', async () => {
+    const app = buildApp();
+
+    const missingAck = await request(app)
+      .post('/api/checkout/cod')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({ addressId: 'addr-1', idempotencyKey: 'no-ack-key-1234' });
+    expect(missingAck.status).toBe(400);
+    expect(missingAck.body.code).toBe('COD_ADVANCE_ACKNOWLEDGEMENT_REQUIRED');
+    expect(sharedState.txCreateCalls).toBe(0);
+
+    const falseAck = await request(app)
+      .post('/api/checkout/cod')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({
+        addressId: 'addr-1',
+        idempotencyKey: 'false-ack-key-1234',
+        codAdvanceAcknowledged: false,
+      });
+    expect(falseAck.status).toBe(400);
+    expect(falseAck.body.code).toBe('COD_ADVANCE_ACKNOWLEDGEMENT_REQUIRED');
+    expect(sharedState.txCreateCalls).toBe(0);
+
+    const validAck = await request(app)
+      .post('/api/checkout/cod')
+      .set('Authorization', `Bearer ${customerToken}`)
+      .send({
+        addressId: 'addr-1',
+        idempotencyKey: 'valid-ack-key-1234',
+        codAdvanceAcknowledged: true,
+      });
+    expect(validAck.status).toBe(201);
+    expect(validAck.body.order.paymentMethod).toBe('COD');
+    expect(validAck.body.order.paymentStatus).toBe('COD_PENDING_COLLECTION');
+    expect(validAck.body.order.payments).toBeDefined();
+    expect(mockTx.order.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          paymentMethod: 'COD',
+          paymentStatus: 'COD_PENDING_COLLECTION',
+          payments: {
+            create: {
+              method: 'COD',
+              status: 'PENDING_COLLECTION',
+              amount: 3580,
+              currency: 'INR',
+            },
+          },
+        }),
+      }),
+    );
+    expect(mockTx.orderStatusHistory.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          note: expect.stringContaining('₹1074 of ₹3580'),
+        }),
+      }),
+    );
   });
 });

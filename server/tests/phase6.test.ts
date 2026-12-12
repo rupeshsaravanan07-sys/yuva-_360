@@ -282,7 +282,7 @@ describe('Phase 6 — Resend Email Notifications, Key Redaction, Retry, Delivery
     const cod = await request(app)
       .post('/api/checkout/cod')
       .set('Authorization', `Bearer ${cust1Token}`)
-      .send({ addressId: addr1Id, idempotencyKey: `p6-cod-${Date.now()}` });
+      .send({ addressId: addr1Id, idempotencyKey: `p6-cod-${Date.now()}`, codAdvanceAcknowledged: true });
     expect(cod.status).toBe(201);
     orderId = cod.body.order.id;
 
