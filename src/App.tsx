@@ -42,7 +42,7 @@ function StorefrontShell() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#06070b] text-[#f5f6f8]">
+    <div className="flex min-h-screen flex-col bg-transparent text-[#f5f6f8]">
       <Navbar />
       <CartDrawer />
       <main className="flex-1">

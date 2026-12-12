@@ -87,7 +87,7 @@ export const Navbar: React.FC = () => {
           {/* Brand Logo */}
           <Link
             to="/"
-            className="arena-glass group inline-flex items-center rounded-full border border-white/10 px-4 py-2 transition hover:border-[#C8FF00]/40"
+            className="arena-glass group inline-flex items-center rounded-full border border-slate-300/15 px-4 py-2 shadow-[0_10px_30px_rgba(2,6,23,0.5)] transition hover:border-[#C8FF00]/45"
           >
             <BrandLogo size="sm" />
           </Link>
@@ -95,7 +95,7 @@ export const Navbar: React.FC = () => {
           {/* Desktop Nav Pill */}
           <nav
             aria-label="Primary"
-            className="arena-glass hidden items-center gap-1 rounded-full border border-white/10 px-2 py-1.5 lg:flex"
+            className="arena-glass hidden items-center gap-1 rounded-full border border-slate-300/15 px-2 py-1.5 shadow-[0_10px_30px_rgba(2,6,23,0.5)] lg:flex"
           >
             {navLinks.map((item) => {
               const isHash = item.to.startsWith('/#');
@@ -131,7 +131,7 @@ export const Navbar: React.FC = () => {
           </nav>
 
           {/* Right Actions */}
-          <div className="arena-glass flex items-center gap-1.5 rounded-full border border-white/10 p-1.5">
+          <div className="arena-glass flex items-center gap-1.5 rounded-full border border-slate-300/15 p-1.5 shadow-[0_10px_30px_rgba(2,6,23,0.5)]">
             <button
               type="button"
               onClick={() => setSearchOpen((s) => !s)}
@@ -219,7 +219,7 @@ export const Navbar: React.FC = () => {
           role="dialog"
           aria-modal="true"
           aria-label="Mobile Navigation"
-          className="fixed inset-0 z-[60] flex flex-col justify-between bg-[#050507]/95 p-6 backdrop-blur-xl lg:hidden"
+          className="fixed inset-0 z-[60] flex flex-col justify-between bg-[#060913]/95 p-6 backdrop-blur-xl lg:hidden"
         >
           <div className="flex items-center justify-between">
             <BrandLogo size="sm" />

@@ -140,7 +140,7 @@ export const HomePage: React.FC = () => {
   };
 
   return (
-    <div ref={pageRef} className="relative bg-[#06070b] text-white">
+    <div ref={pageRef} className="relative bg-transparent text-white">
       {/* 1. FULL-SCREEN 3D HERO ARENA */}
       <section
         ref={heroRef}
@@ -150,13 +150,13 @@ export const HomePage: React.FC = () => {
         <div className="arena-grain pointer-events-none absolute inset-0 z-10" aria-hidden="true" />
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 z-10 bg-[radial-gradient(ellipse_at_center,rgba(5,5,7,0.72)_0%,transparent_70%)]"
+          className="pointer-events-none absolute inset-0 z-10 bg-[radial-gradient(ellipse_at_center,rgba(6,9,19,0.58)_0%,rgba(6,9,19,0.2)_55%,transparent_80%)]"
         />
 
         <div className="relative z-20 mx-auto flex max-w-5xl flex-col items-center text-center">
-          <div className="hero-stagger arena-glass inline-flex items-center gap-2 rounded-full border border-white/15 px-3.5 py-1.5 sm:px-4">
-            <span className="h-2 w-2 rounded-full bg-[#C8FF00]" />
-            <span className="font-mono-label text-[10px] tracking-[0.2em] text-zinc-200 uppercase sm:text-[11px] sm:tracking-[0.22em]">
+          <div className="hero-stagger arena-glass inline-flex items-center gap-2 rounded-full border border-[#38BDF8]/30 px-3.5 py-1.5 sm:px-4">
+            <span className="h-2 w-2 rounded-full bg-[#C8FF00] shadow-[0_0_10px_#C8FF00]" />
+            <span className="font-mono-label text-[10px] tracking-[0.2em] text-slate-100 uppercase sm:text-[11px] sm:tracking-[0.22em]">
               Stadium-Grade Equipment · Yuva360 Sports Club
             </span>
           </div>
@@ -188,18 +188,25 @@ export const HomePage: React.FC = () => {
         </div>
 
         {/* Bottom Telemetry Strip */}
-        <div className="hero-stagger relative z-20 mx-auto mt-8 grid w-full max-w-4xl grid-cols-2 gap-3 border-t border-slate-300/15 pt-5 sm:mt-14 sm:grid-cols-4 sm:gap-4 sm:pt-6">
+        <div className="hero-stagger relative z-20 mx-auto mt-8 grid w-full max-w-4xl grid-cols-2 gap-3 border-t border-slate-300/20 pt-5 sm:mt-14 sm:grid-cols-4 sm:gap-4 sm:pt-6">
           {[
             { value: '8', label: 'Sports Categories' },
             { value: 'TN', label: 'Tamil Nadu Exclusive' },
             { value: 'DIRECT', label: 'Tamil Nadu Dispatch' },
             { value: 'COD + UPI', label: 'Razorpay & Cash Ready' },
-          ].map((stat) => (
-            <div key={stat.label} className="text-center">
-              <div className="font-display text-2xl font-bold tracking-tight text-white sm:text-3xl">
+          ].map((stat, idx) => (
+            <div
+              key={stat.label}
+              className="rounded-2xl border border-slate-300/12 bg-[#0a1224]/60 px-3 py-2.5 text-center backdrop-blur-md"
+            >
+              <div
+                className={`font-display text-2xl font-bold tracking-tight sm:text-3xl ${
+                  idx % 2 === 0 ? 'text-white' : 'text-[#7DD3FC]'
+                }`}
+              >
                 {stat.value}
               </div>
-              <div className="font-mono-label mt-0.5 text-[10px] tracking-[0.18em] text-zinc-300 uppercase">
+              <div className="font-mono-label mt-0.5 text-[10px] tracking-[0.18em] text-slate-300 uppercase">
                 {stat.label}
               </div>
             </div>
@@ -210,19 +217,19 @@ export const HomePage: React.FC = () => {
       {/* 2. INTERACTIVE PRODUCT SPOTLIGHT */}
       <section
         id="showroom"
-        className="reveal-section arena-section-alt relative border-t border-slate-300/12 py-20 sm:py-28"
+        className="reveal-section arena-section-alt relative border-t border-[#38BDF8]/20 py-20 sm:py-28"
       >
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
             <div>
-              <span className="font-mono-label text-xs tracking-[0.24em] text-[#C8FF00] uppercase">
+              <span className="font-mono-label text-xs tracking-[0.24em] text-[#38BDF8] uppercase">
                 // 01 · Flagship Gear Spotlight
               </span>
               <h2 className="mt-2 font-display text-4xl font-extrabold tracking-tight text-white uppercase sm:text-6xl">
                 Built For Match Day
               </h2>
             </div>
-            <p className="max-w-md text-sm leading-relaxed text-zinc-400">
+            <p className="max-w-md text-sm leading-relaxed text-slate-300">
               Switch between featured gear, zoom into studio product photos, and inspect pricing and specs before adding to your kit.
             </p>
           </div>
@@ -347,13 +354,13 @@ export const HomePage: React.FC = () => {
             </>
           ) : (
             <div className="arena-card mt-10 flex flex-col items-center justify-center rounded-3xl p-12 text-center">
-              <span className="font-mono-label rounded-full border border-[#C8FF00]/30 bg-[#C8FF00]/10 px-3 py-1 text-[10px] tracking-[0.2em] text-[#C8FF00] uppercase">
+              <span className="font-mono-label rounded-full border border-[#38BDF8]/35 bg-[#38BDF8]/12 px-3.5 py-1 text-[10px] tracking-[0.2em] text-[#7DD3FC] uppercase">
                 Catalogue Ready
               </span>
               <h3 className="mt-4 font-display text-3xl font-bold text-white uppercase">
                 No Products Added Yet
               </h3>
-              <p className="mt-2 max-w-md text-sm text-zinc-400">
+              <p className="mt-2 max-w-md text-sm text-slate-300">
                 Product photos, prices, variants, and descriptions added by the website owner through the Admin Portal will appear here.
               </p>
             </div>
@@ -364,12 +371,12 @@ export const HomePage: React.FC = () => {
       {/* 3. SPORTS CATEGORIES UNIVERSE */}
       <section
         id="categories"
-        className="reveal-section relative border-t border-slate-300/12 bg-[#06070b] py-20 sm:py-28"
+        className="reveal-section relative border-t border-slate-300/15 bg-transparent py-20 sm:py-28"
       >
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
             <div>
-              <span className="font-mono-label text-xs tracking-[0.24em] text-[#C8FF00] uppercase">
+              <span className="font-mono-label text-xs tracking-[0.24em] text-[#38BDF8] uppercase">
                 // 02 · Sports Arenas
               </span>
               <h2 className="mt-2 font-display text-4xl font-extrabold tracking-tight text-white uppercase sm:text-6xl">
@@ -378,7 +385,7 @@ export const HomePage: React.FC = () => {
             </div>
             <Link
               to="/shop"
-              className="inline-flex items-center gap-2 text-xs font-bold tracking-wider text-zinc-300 uppercase transition hover:text-[#C8FF00]"
+              className="inline-flex items-center gap-2 text-xs font-bold tracking-wider text-slate-200 uppercase transition hover:text-[#C8FF00]"
             >
               View All Categories <ArrowUpRight className="h-4 w-4" />
             </Link>
@@ -389,7 +396,7 @@ export const HomePage: React.FC = () => {
               <Link
                 key={cat.id}
                 to={`/shop?category=${cat.slug}`}
-                className="group relative flex h-80 flex-col justify-between overflow-hidden rounded-3xl border border-slate-300/15 bg-[#0c0e16] p-6 transition-all duration-500 hover:-translate-y-1.5 hover:border-[#C8FF00]/40"
+                className="group relative flex h-80 flex-col justify-between overflow-hidden rounded-3xl border border-slate-300/20 bg-[#0b1224] p-6 shadow-[0_18px_40px_rgba(2,6,23,0.45)] transition-all duration-500 hover:-translate-y-1.5 hover:border-[#C8FF00]/50"
               >
                 <img
                   src={cat.image}
@@ -399,14 +406,14 @@ export const HomePage: React.FC = () => {
                 />
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#06070b] via-[#06070b]/55 to-black/35"
+                  className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#060913] via-[#060913]/55 to-[#060913]/30"
                 />
 
                 <div className="relative z-10 flex items-center justify-between">
-                  <span className="font-mono-label text-[10px] tracking-[0.2em] text-zinc-300 uppercase">
+                  <span className="font-mono-label text-[10px] tracking-[0.2em] text-[#7DD3FC] uppercase">
                     0{idx + 1} · {cat.environmentLabel}
                   </span>
-                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/20 bg-black/50 text-white transition group-hover:border-[#C8FF00] group-hover:bg-[#C8FF00] group-hover:text-black">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/25 bg-[#060913]/65 text-white transition group-hover:border-[#C8FF00] group-hover:bg-[#C8FF00] group-hover:text-black">
                     <ArrowUpRight className="h-4 w-4" />
                   </span>
                 </div>
@@ -415,10 +422,10 @@ export const HomePage: React.FC = () => {
                   <h3 className="font-display text-3xl font-extrabold tracking-tight text-white uppercase group-hover:text-[#C8FF00]">
                     {cat.name}
                   </h3>
-                  <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-zinc-300">
+                  <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-slate-200">
                     {cat.tagline}
                   </p>
-                  <div className="font-mono-label mt-3 text-[10px] tracking-widest text-zinc-300 uppercase">
+                  <div className="font-mono-label mt-3 text-[10px] tracking-widest text-slate-300 uppercase">
                     {products.filter((p) => p.categorySlug === cat.slug).length} Products →
                   </div>
                 </div>
@@ -429,11 +436,11 @@ export const HomePage: React.FC = () => {
       </section>
 
       {/* 4. FEATURED PRODUCTS (TABBED) */}
-      <section className="reveal-section arena-section-alt border-t border-slate-300/12 py-20 sm:py-28">
+      <section className="reveal-section arena-section-alt border-t border-[#38BDF8]/20 py-20 sm:py-28">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
             <div>
-              <span className="font-mono-label text-xs tracking-[0.24em] text-[#C8FF00] uppercase">
+              <span className="font-mono-label text-xs tracking-[0.24em] text-[#38BDF8] uppercase">
                 // 03 · Pro Drop Showcase
               </span>
               <h2 className="mt-2 font-display text-4xl font-extrabold tracking-tight text-white uppercase sm:text-6xl">
@@ -470,7 +477,7 @@ export const HomePage: React.FC = () => {
               <p className="font-display text-2xl font-bold text-white uppercase">
                 No Featured Products Yet
               </p>
-              <p className="mt-2 text-sm text-zinc-400">
+              <p className="mt-2 text-sm text-slate-300">
                 Products added and published from the Admin Portal will populate here automatically.
               </p>
             </div>
@@ -481,18 +488,18 @@ export const HomePage: React.FC = () => {
       {/* 5. CINEMATIC COLLECTION STAGE + WHY CHOOSE US */}
       <section
         id="why-choose-us"
-        className="collection-stage reveal-section relative overflow-hidden border-t border-slate-300/12 bg-[#06070b] py-20 sm:py-28"
+        className="collection-stage reveal-section relative overflow-hidden border-t border-slate-300/15 bg-transparent py-20 sm:py-28"
       >
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="grid grid-cols-1 items-center gap-12 lg:grid-cols-12">
-            <div className="relative overflow-hidden rounded-3xl border border-white/10 lg:col-span-6">
+            <div className="relative overflow-hidden rounded-3xl border border-[#38BDF8]/25 shadow-[0_24px_60px_rgba(2,6,23,0.65)] lg:col-span-6">
               <img
                 src="/images/hero-arena.jpg"
                 alt="Yuva360 Sports Club Stadium Engineering"
                 className="collection-parallax h-[420px] w-full scale-110 object-cover sm:h-[520px]"
               />
-              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#050507] via-transparent to-transparent" />
-              <div className="arena-glass absolute right-5 bottom-5 left-5 rounded-2xl border border-white/15 p-5">
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#060913] via-transparent to-transparent" />
+              <div className="arena-glass absolute right-5 bottom-5 left-5 rounded-2xl border border-[#38BDF8]/25 p-5">
                 <div className="font-mono-label text-[10px] tracking-[0.2em] text-[#C8FF00] uppercase">
                   OUR COLLECTION · MATCH CALIBRATED
                 </div>
@@ -503,13 +510,13 @@ export const HomePage: React.FC = () => {
             </div>
 
             <div className="lg:col-span-6">
-              <span className="font-mono-label text-xs tracking-[0.24em] text-[#C8FF00] uppercase">
+              <span className="font-mono-label text-xs tracking-[0.24em] text-[#38BDF8] uppercase">
                 // 04 · Why Choose Us
               </span>
               <h2 className="mt-2 font-display text-4xl font-extrabold tracking-tight text-white uppercase sm:text-6xl">
                 Built Around Real Athletes
               </h2>
-              <p className="mt-4 text-sm leading-relaxed text-zinc-400">
+              <p className="mt-4 text-sm leading-relaxed text-slate-300">
                 Yuva360 Sports Club pairs championship sports hardware with reliable Tamil Nadu PIN-code delivery and transparent tracking.
               </p>
 
@@ -535,16 +542,16 @@ export const HomePage: React.FC = () => {
                     title: 'Easy Refund & Exchange',
                     desc: 'Need another shoe size or bat weight? Instant policy-backed exchange portal.',
                   },
-                ].map(({ icon: Icon, title, desc }) => (
+                ].map(({ icon: Icon, title, desc }, i) => (
                   <div
                     key={title}
-                    className="rounded-2xl border border-slate-300/15 bg-[#0d1018] p-5 transition hover:border-[#C8FF00]/45"
+                    className="arena-card rounded-2xl p-5 hover:border-[#C8FF00]/45"
                   >
-                    <Icon className="h-5 w-5 text-[#C8FF00]" />
+                    <Icon className={`h-5 w-5 ${i % 2 === 0 ? 'text-[#C8FF00]' : 'text-[#38BDF8]'}`} />
                     <h3 className="mt-3 text-sm font-bold tracking-wide text-white uppercase">
                       {title}
                     </h3>
-                    <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">{desc}</p>
+                    <p className="mt-1.5 text-xs leading-relaxed text-slate-300">{desc}</p>
                   </div>
                 ))}
               </div>
@@ -555,9 +562,9 @@ export const HomePage: React.FC = () => {
 
       {/* 6. TOP SPORTS BRANDS MARQUEE */}
       {TOP_BRANDS.length > 0 && (
-        <section className="arena-section-alt overflow-hidden border-y border-slate-300/12 py-10">
+        <section className="arena-section-alt overflow-hidden border-y border-[#38BDF8]/20 py-10">
           <div className="mx-auto mb-5 max-w-7xl px-4 text-center sm:px-6 lg:px-8">
-            <span className="font-mono-label text-[11px] tracking-[0.26em] text-zinc-400 uppercase">
+            <span className="font-mono-label text-[11px] tracking-[0.26em] text-[#7DD3FC] uppercase">
               TOP SPORTS BRANDS IN OUR ARENA
             </span>
           </div>
@@ -565,7 +572,7 @@ export const HomePage: React.FC = () => {
             {[...TOP_BRANDS, ...TOP_BRANDS, ...TOP_BRANDS].map((brand, i) => (
               <span
                 key={`${brand}-${i}`}
-                className="font-display text-3xl font-extrabold tracking-[0.14em] text-zinc-500 uppercase transition hover:text-[#C8FF00] sm:text-4xl"
+                className="font-display text-3xl font-extrabold tracking-[0.14em] text-slate-400 uppercase transition hover:text-[#C8FF00] sm:text-4xl"
               >
                 {brand}
               </span>
@@ -575,11 +582,11 @@ export const HomePage: React.FC = () => {
       )}
 
       {/* 7. CUSTOMER REVIEWS */}
-      <section className="reveal-section bg-[#06070b] py-20 sm:py-28">
+      <section className="reveal-section bg-transparent py-20 sm:py-28">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
             <div>
-              <span className="font-mono-label text-xs tracking-[0.24em] text-[#C8FF00] uppercase">
+              <span className="font-mono-label text-xs tracking-[0.24em] text-[#38BDF8] uppercase">
                 // 05 · Field Tested
               </span>
               <h2 className="mt-2 font-display text-4xl font-extrabold tracking-tight text-white uppercase sm:text-6xl">
@@ -645,10 +652,10 @@ export const HomePage: React.FC = () => {
       </section>
 
       {/* 8. SPECIAL OFFERS & NEWSLETTER */}
-      <section className="reveal-section arena-section-alt border-t border-slate-300/12 py-20 sm:py-28">
+      <section className="reveal-section arena-section-alt border-t border-[#38BDF8]/20 py-20 sm:py-28">
         <div className="mx-auto grid max-w-7xl grid-cols-1 gap-8 px-4 sm:px-6 lg:grid-cols-12 lg:px-8">
           {/* Special Offer Banner */}
-          <div className="relative flex flex-col justify-between overflow-hidden rounded-3xl border border-[#C8FF00]/35 bg-gradient-to-br from-[#141a0a] via-[#0e121b] to-[#080a10] p-8 shadow-[inset_0_1px_0_rgba(200,255,0,0.12)] sm:p-10 lg:col-span-7">
+          <div className="relative flex flex-col justify-between overflow-hidden rounded-3xl border border-[#C8FF00]/40 bg-gradient-to-br from-[#17230d] via-[#0c162e] to-[#081124] p-8 shadow-[inset_0_1px_0_rgba(200,255,0,0.16),0_22px_50px_rgba(2,6,23,0.55)] sm:p-10 lg:col-span-7">
             <div>
               <span className="inline-flex items-center gap-1.5 rounded-full bg-[#C8FF00] px-3 py-1 font-mono-label text-[10px] font-bold tracking-widest text-black uppercase">
                 <Sparkles className="h-3 w-3" /> Special Season Offers
@@ -656,7 +663,7 @@ export const HomePage: React.FC = () => {
               <h2 className="mt-5 font-display text-4xl leading-[0.92] font-extrabold text-white uppercase sm:text-5xl">
                 Owner-Curated Deals & Bundles
               </h2>
-              <p className="mt-3 max-w-md text-sm leading-relaxed text-zinc-300">
+              <p className="mt-3 max-w-md text-sm leading-relaxed text-slate-200">
                 Discounts and special match-day bundles set in the Admin Portal will appear here with direct Tamil Nadu delivery.
               </p>
             </div>
@@ -673,13 +680,13 @@ export const HomePage: React.FC = () => {
           {/* Newsletter Subscription */}
           <div className="arena-card flex flex-col justify-between rounded-3xl p-8 sm:p-10 lg:col-span-5">
             <div>
-              <span className="font-mono-label text-xs tracking-[0.22em] text-[#C8FF00] uppercase">
+              <span className="font-mono-label text-xs tracking-[0.22em] text-[#38BDF8] uppercase">
                 // Locker Dispatch
               </span>
               <h3 className="mt-3 font-display text-3xl font-extrabold text-white uppercase sm:text-4xl">
                 Join The Arena List
               </h3>
-              <p className="mt-2 text-sm leading-relaxed text-zinc-400">
+              <p className="mt-2 text-sm leading-relaxed text-slate-300">
                 Early access to limited-run willow clefts, marathon shoe drops, and district tournament promos.
               </p>
             </div>

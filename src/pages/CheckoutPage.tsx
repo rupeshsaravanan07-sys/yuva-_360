@@ -414,9 +414,9 @@ export const CheckoutPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#06070b] pt-28 pb-24">
+    <div className="min-h-screen bg-transparent pt-28 pb-24">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <div className="border-b border-white/10 pb-6">
+        <div className="border-b border-slate-300/15 pb-6">
           <Link
             to="/cart"
             className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-[#C8FF00]"

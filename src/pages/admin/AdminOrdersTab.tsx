@@ -248,9 +248,9 @@ export const AdminOrdersTab: React.FC<AdminOrdersTabProps> = ({
 
       {error && <p className="rounded-xl bg-red-500/15 p-3 text-xs text-red-300">{error}</p>}
 
-      <div className="overflow-x-auto rounded-2xl border border-white/10 bg-[#0e1017]">
+      <div className="arena-card overflow-x-auto rounded-2xl">
         <table className="w-full text-left text-xs">
-          <thead className="border-b border-white/10 bg-black/40 text-zinc-400 uppercase">
+          <thead className="border-b border-slate-300/15 bg-[#060913]/60 text-slate-300 uppercase">
             <tr>
               <th className="px-4 py-3">Order ID</th>
               <th className="px-4 py-3">Customer</th>

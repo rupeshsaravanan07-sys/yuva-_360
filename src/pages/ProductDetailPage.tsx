@@ -44,16 +44,16 @@ export const ProductDetailPage: React.FC = () => {
 
   if (!product) {
     return (
-      <div className="min-h-screen bg-[#06070b] pt-32 pb-24">
+      <div className="min-h-screen bg-transparent pt-32 pb-24">
         <div className="mx-auto max-w-2xl px-4 text-center sm:px-6">
           <div className="arena-card rounded-3xl p-12">
-            <span className="font-mono-label text-xs tracking-[0.2em] text-[#C8FF00] uppercase">
+            <span className="font-mono-label text-xs tracking-[0.2em] text-[#38BDF8] uppercase">
               // Catalogue Empty
             </span>
             <h1 className="mt-3 font-display text-4xl font-extrabold text-white uppercase">
               Product Not Available Yet
             </h1>
-            <p className="mt-3 text-sm text-zinc-400">
+            <p className="mt-3 text-sm text-slate-300">
               No products have been published yet. Once the store owner adds products, photos, prices, and descriptions via the Admin Portal, they will appear here.
             </p>
             <div className="mt-7 flex flex-wrap justify-center gap-3">

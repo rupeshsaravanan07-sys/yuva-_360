@@ -29,10 +29,10 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   };
 
   return (
-    <article className="arena-card group relative flex flex-col overflow-hidden rounded-3xl transition-all duration-300 hover:-translate-y-1 hover:border-[#C8FF00]/30">
+    <article className="arena-card group relative flex flex-col overflow-hidden rounded-3xl transition-all duration-300 hover:-translate-y-1 hover:border-[#C8FF00]/45 hover:shadow-[0_18px_45px_-16px_rgba(56,189,248,0.22)]">
       <Link
         to={`/product/${product.slug}`}
-        className="relative aspect-[4/3] w-full overflow-hidden bg-[#080a10]"
+        className="relative aspect-[4/3] w-full overflow-hidden bg-[#080d1a]"
       >
         <img
           src={getPrimaryProductImage(product.images, product.categorySlug)}
@@ -43,17 +43,17 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
         />
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0c0e16] via-transparent to-black/30 opacity-90"
+          className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#090f1f] via-transparent to-black/30 opacity-90"
         />
 
         <div className="absolute top-3.5 right-3.5 left-3.5 flex flex-wrap items-center gap-1.5">
           {discount > 0 && (
-            <span className="rounded-full bg-[#C8FF00] px-2.5 py-1 font-mono-label text-[10px] font-bold tracking-wider text-black uppercase">
+            <span className="rounded-full bg-[#C8FF00] px-2.5 py-1 font-mono-label text-[10px] font-bold tracking-wider text-black uppercase shadow-[0_0_16px_rgba(200,255,0,0.35)]">
               -{discount}%
             </span>
           )}
           {product.isNewArrival && (
-            <span className="rounded-full border border-white/20 bg-black/65 px-2.5 py-1 font-mono-label text-[10px] tracking-wider text-white uppercase backdrop-blur-md">
+            <span className="rounded-full border border-[#38BDF8]/40 bg-[#0b172a]/85 px-2.5 py-1 font-mono-label text-[10px] tracking-wider text-[#7DD3FC] uppercase backdrop-blur-md">
               New
             </span>
           )}

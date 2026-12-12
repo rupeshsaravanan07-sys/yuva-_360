@@ -454,13 +454,13 @@ export const AdminDashboardPage: React.FC = () => {
   ];
 
   return (
-    <div className="flex min-h-screen bg-[#07080c] text-zinc-100">
+    <div className="flex min-h-screen bg-transparent text-zinc-100">
       {/* Sidebar */}
-      <aside className="hidden w-64 shrink-0 flex-col justify-between border-r border-white/10 bg-[#0c0e14] p-5 lg:flex">
+      <aside className="hidden w-64 shrink-0 flex-col justify-between border-r border-slate-300/15 bg-[#090f1f]/90 p-5 backdrop-blur-xl lg:flex">
         <div>
           <div className="px-2 pb-6">
             <BrandLogo size="sm" subtitle="Admin Portal" />
-            <div className="mt-2 text-[11px] text-zinc-400">{admin.fullName} · {admin.role}</div>
+            <div className="mt-2 text-[11px] text-slate-300">{admin.fullName} · {admin.role}</div>
           </div>
 
           <nav className="space-y-1">
@@ -471,8 +471,8 @@ export const AdminDashboardPage: React.FC = () => {
                 onClick={() => setTab(id)}
                 className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-xs font-semibold transition ${
                   tab === id
-                    ? 'bg-[#C8FF00] text-black'
-                    : 'text-zinc-300 hover:bg-white/5 hover:text-white'
+                    ? 'bg-[#C8FF00] text-black shadow-[0_0_20px_rgba(200,255,0,0.22)]'
+                    : 'text-slate-300 hover:bg-white/5 hover:text-white'
                 }`}
               >
                 <Icon className="h-4 w-4" />
@@ -502,7 +502,7 @@ export const AdminDashboardPage: React.FC = () => {
       {/* Main Content */}
       <div className="flex-1 overflow-x-hidden">
         {/* Mobile Top Bar */}
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-[#0c0e14] px-4 py-3 lg:hidden">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-300/15 bg-[#090f1f]/90 px-4 py-3 backdrop-blur-xl lg:hidden">
           <div className="flex w-full items-center justify-between gap-3">
             <BrandLogo size="sm" subtitle="Admin" />
             <button
@@ -533,11 +533,16 @@ export const AdminDashboardPage: React.FC = () => {
           {tab === 'overview' && dashboard && (
             <div className="space-y-8">
               <div>
-                <h1 className="text-2xl font-bold text-white">Store Overview</h1>
-                <p className="text-xs text-zinc-400">
+                <span className="font-mono-label text-[10px] tracking-[0.22em] text-[#38BDF8] uppercase">
+                  // Command Telemetry
+                </span>
+                <h1 className="mt-1 font-display text-3xl font-extrabold tracking-tight text-white uppercase">
+                  Store Overview
+                </h1>
+                <p className="mt-0.5 text-xs text-slate-300">
                   Live Razorpay &amp; COD metrics across orders, sales, inventory, and returns.
                   {(dashboard.overview.excludedTestOrders ?? 0) > 0 && (
-                    <span className="ml-1 text-zinc-500">
+                    <span className="ml-1 text-slate-400">
                       ({dashboard.overview.excludedTestOrders} Razorpay Test order(s) excluded; still accessible in Orders.)
                     </span>
                   )}
@@ -567,10 +572,27 @@ export const AdminDashboardPage: React.FC = () => {
                   ['Low-Stock Alerts', dashboard.overview.lowStockCount],
                   ['Out-of-Stock', dashboard.overview.outOfStockCount],
                   ['Pending Returns', dashboard.overview.pendingReturnRequests],
-                ].map(([label, val]) => (
-                  <div key={String(label)} className="rounded-2xl border border-white/10 bg-[#0e1017] p-4">
-                    <div className="text-[11px] text-zinc-400 uppercase">{label}</div>
-                    <div className="mt-1.5 text-2xl font-extrabold tabular-nums text-white">{val}</div>
+                ].map(([label, val], i) => (
+                  <div
+                    key={String(label)}
+                    className="arena-card relative overflow-hidden rounded-2xl p-4"
+                  >
+                    <div
+                      aria-hidden="true"
+                      className={`absolute inset-x-0 top-0 h-0.5 ${
+                        i < 2 ? 'bg-[#C8FF00]/75' : i % 2 === 0 ? 'bg-[#38BDF8]/50' : 'bg-slate-400/20'
+                      }`}
+                    />
+                    <div className="text-[11px] font-medium tracking-wider text-slate-300 uppercase">
+                      {label}
+                    </div>
+                    <div
+                      className={`mt-1.5 text-2xl font-extrabold tabular-nums ${
+                        i < 2 ? 'text-[#C8FF00]' : 'text-white'
+                      }`}
+                    >
+                      {val}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -882,7 +904,7 @@ export const AdminDashboardPage: React.FC = () => {
                 </div>
               )}
 
-              <div className="rounded-2xl border border-white/10 bg-[#0e1017] p-6">
+              <div className="arena-card rounded-2xl p-6">
                 <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
                   <div className="space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2.5">

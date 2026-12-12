@@ -194,11 +194,11 @@ export const AccountPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#050507] pt-28 pb-24">
+    <div className="min-h-screen bg-transparent pt-28 pb-24">
       <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8">
-        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/10 pb-8">
+        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-300/15 pb-8">
           <div>
-            <span className="font-mono-label text-xs tracking-[0.22em] text-[#C8FF00] uppercase">
+            <span className="font-mono-label text-xs tracking-[0.22em] text-[#38BDF8] uppercase">
               // Athlete Account
             </span>
             <h1 className="mt-2 font-display text-4xl font-extrabold tracking-tight text-white uppercase sm:text-5xl">

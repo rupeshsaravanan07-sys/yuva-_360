@@ -35,11 +35,11 @@ export const CartPage: React.FC = () => {
   const estimatedTotal = subtotal + (deliveryFee ?? 0);
 
   return (
-    <div className="min-h-screen bg-[#06070b] pt-28 pb-24">
+    <div className="min-h-screen bg-transparent pt-28 pb-24">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/10 pb-8">
+        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-300/15 pb-8">
           <div>
-            <span className="font-mono-label text-xs tracking-[0.22em] text-[#C8FF00] uppercase">
+            <span className="font-mono-label text-xs tracking-[0.22em] text-[#38BDF8] uppercase">
               // Kit Bag · Tamil Nadu Dispatch
             </span>
             <h1 className="mt-2 font-display text-5xl font-extrabold tracking-tight text-white uppercase sm:text-6xl">
@@ -58,14 +58,14 @@ export const CartPage: React.FC = () => {
         </div>
 
         {lines.length === 0 && unavailableItems.length === 0 ? (
-          <div className="arena-card mt-10 flex flex-col items-center justify-center rounded-3xl p-16 text-center">
-            <div className="mb-5 flex h-20 w-20 items-center justify-center rounded-full border border-white/10 bg-white/5">
-              <ShoppingBag className="h-9 w-9 text-zinc-500" />
+          <div className="arena-card mt-10 flex flex-col items-center justify-center rounded-3xl p-12 text-center sm:p-16">
+            <div className="mb-5 flex h-20 w-20 items-center justify-center rounded-full border border-[#38BDF8]/30 bg-[#38BDF8]/10 shadow-[0_0_28px_rgba(56,189,248,0.16)]">
+              <ShoppingBag className="h-9 w-9 text-[#38BDF8]" />
             </div>
             <h2 className="font-display text-3xl font-bold text-white uppercase">
               Your Cart Is Empty
             </h2>
-            <p className="mt-2 max-w-md text-sm text-zinc-400">
+            <p className="mt-2 max-w-md text-sm text-slate-300">
               Explore our sports arenas and studio product showcase to build your match-day kit.
             </p>
             <Link

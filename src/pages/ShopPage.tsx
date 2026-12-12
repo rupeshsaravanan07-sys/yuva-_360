@@ -85,13 +85,13 @@ export const ShopPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#06070b] pt-28 pb-24">
+    <div className="min-h-screen bg-transparent pt-28 pb-24">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         {/* Header */}
-        <div className="flex flex-col justify-between gap-6 border-b border-white/10 pb-8 md:flex-row md:items-end">
+        <div className="flex flex-col justify-between gap-6 border-b border-slate-300/15 pb-8 md:flex-row md:items-end">
           <div>
-            <span className="font-mono-label text-xs tracking-[0.22em] text-[#C8FF00] uppercase">
-              // Arena Catalogue · Phase 1 Sample Data
+            <span className="font-mono-label text-xs tracking-[0.22em] text-[#38BDF8] uppercase">
+              // Arena Catalogue · Live Storefront
             </span>
             <h1 className="mt-2 font-display text-5xl font-extrabold tracking-tight text-white uppercase sm:text-6xl">
               Shop Pro Gear
@@ -100,14 +100,14 @@ export const ShopPage: React.FC = () => {
 
           <div className="flex flex-wrap items-center gap-3">
             <div className="relative flex-1 sm:w-72 sm:flex-none">
-              <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+              <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search gear or brand..."
                 aria-label="Filter products"
-                className="w-full rounded-full border border-white/15 bg-[#0c0c11] py-2.5 pr-4 pl-10 text-sm text-white placeholder-zinc-500 outline-none focus:border-[#C8FF00]"
+                className="w-full rounded-full border border-slate-300/20 bg-[#0b1326] py-2.5 pr-4 pl-10 text-sm text-white placeholder-slate-400 outline-none focus:border-[#C8FF00]"
               />
             </div>
 
@@ -115,7 +115,7 @@ export const ShopPage: React.FC = () => {
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as SortOption)}
               aria-label="Sort products"
-              className="rounded-full border border-white/15 bg-[#0c0c11] px-4 py-2.5 text-xs font-semibold tracking-wider text-white uppercase outline-none focus:border-[#C8FF00]"
+              className="rounded-full border border-slate-300/20 bg-[#0b1326] px-4 py-2.5 text-xs font-semibold tracking-wider text-white uppercase outline-none focus:border-[#C8FF00]"
             >
               <option value="best-selling">Sort: Best Selling</option>
               <option value="newest">Sort: Newest</option>
@@ -298,13 +298,13 @@ export const ShopPage: React.FC = () => {
               <div className="arena-card flex flex-col items-center justify-center rounded-3xl p-14 text-center">
                 {products.length === 0 ? (
                   <>
-                    <span className="font-mono-label rounded-full border border-[#C8FF00]/30 bg-[#C8FF00]/10 px-3 py-1 text-[10px] tracking-[0.2em] text-[#C8FF00] uppercase">
+                    <span className="font-mono-label rounded-full border border-[#38BDF8]/35 bg-[#38BDF8]/12 px-3.5 py-1 text-[10px] tracking-[0.2em] text-[#7DD3FC] uppercase">
                       Catalogue Empty
                     </span>
                     <p className="mt-4 font-display text-3xl font-bold text-white uppercase">
                       No Products Added Yet
                     </p>
-                    <p className="mt-2 max-w-md text-sm text-zinc-400">
+                    <p className="mt-2 max-w-md text-sm text-slate-300">
                       Product photos, pricing, and descriptions will be uploaded by the website owner through the Admin Portal.
                     </p>
                   </>

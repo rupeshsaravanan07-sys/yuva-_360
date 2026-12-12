@@ -34,12 +34,12 @@ export const AdminLoginPage: React.FC = () => {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[#07080c] px-4 py-12 text-zinc-100">
-      <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0e1017] p-8 shadow-2xl">
+    <div className="flex min-h-screen items-center justify-center bg-transparent px-4 py-12 text-zinc-100">
+      <div className="arena-card w-full max-w-md rounded-2xl border-[#38BDF8]/25 p-8">
         <div className="mb-4">
           <BrandLogo size="sm" subtitle="Admin Portal" />
         </div>
-        <div className="inline-flex items-center gap-2 rounded-full border border-[#C8FF00]/30 bg-[#C8FF00]/10 px-3 py-1 text-xs font-semibold text-[#C8FF00]">
+        <div className="inline-flex items-center gap-2 rounded-full border border-[#38BDF8]/35 bg-[#38BDF8]/12 px-3 py-1 text-xs font-semibold text-[#7DD3FC]">
           <Shield className="h-3.5 w-3.5" /> Admin &amp; Delivery Staff Portal
         </div>
         <h1 className="mt-4 font-display text-3xl font-extrabold tracking-tight text-white uppercase">

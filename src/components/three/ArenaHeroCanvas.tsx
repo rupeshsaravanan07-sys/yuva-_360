@@ -287,13 +287,18 @@ export const ArenaHeroCanvas: React.FC<ArenaHeroCanvasProps> = ({ scrollProgress
   }, []);
 
   return (
-    <div ref={containerRef} className="absolute inset-0 overflow-hidden bg-[#050507]">
+    <div ref={containerRef} className="absolute inset-0 overflow-hidden bg-[#060913]">
       {/* Studio Stadium Backdrop Layer */}
       <img
         src="/images/hero-arena.jpg"
         alt=""
         aria-hidden="true"
-        className="absolute inset-0 h-full w-full object-cover opacity-50 transition-opacity duration-700"
+        className="absolute inset-0 h-full w-full object-cover opacity-55 contrast-110 transition-opacity duration-700"
+      />
+      {/* Dual-tone Arena Rim Lighting (Electric Cyan + Signature Volt) */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_70%_55%_at_76%_24%,rgba(56,189,248,0.22),transparent_68%),radial-gradient(ellipse_60%_50%_at_18%_72%,rgba(200,255,0,0.12),transparent_65%)]"
       />
       {/* Interactive Three.js 3D Sports Arena Layer */}
       {!fallback && (
@@ -305,14 +310,14 @@ export const ArenaHeroCanvas: React.FC<ArenaHeroCanvasProps> = ({ scrollProgress
           }`}
         />
       )}
-      {/* Edge-blend vignette & bottom seam melt into obsidian */}
+      {/* Edge-blend vignette & bottom seam melt into midnight obsidian */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_25%,rgba(5,5,7,0.78)_88%,#050507_100%)]"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_25%,rgba(6,9,19,0.78)_88%,#060913_100%)]"
       />
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-[#050507] via-[#050507]/75 to-transparent"
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-44 bg-gradient-to-t from-[#060913] via-[#060913]/80 to-transparent"
       />
     </div>
   );

@@ -22,9 +22,9 @@ export const CartDrawer: React.FC = () => {
         role="dialog"
         aria-modal="true"
         aria-label="Shopping Cart"
-        className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-white/10 bg-[#09090d] shadow-2xl"
+        className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-slate-300/15 bg-[#080d1a] shadow-2xl"
       >
-        <div className="flex items-center justify-between border-b border-white/10 px-6 py-5">
+        <div className="flex items-center justify-between border-b border-slate-300/15 px-6 py-5">
           <div className="flex items-center gap-2.5">
             <ShoppingBag className="h-5 w-5 text-[#C8FF00]" />
             <h2 className="font-display text-2xl font-bold tracking-wide text-white uppercase">
@@ -44,13 +44,13 @@ export const CartDrawer: React.FC = () => {
         <div className="flex-1 overflow-y-auto px-6 py-5">
           {lines.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center text-center">
-              <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full border border-white/10 bg-white/5">
-                <ShoppingBag className="h-7 w-7 text-zinc-500" />
+              <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full border border-[#38BDF8]/30 bg-[#38BDF8]/10">
+                <ShoppingBag className="h-7 w-7 text-[#38BDF8]" />
               </div>
               <p className="font-display text-2xl font-semibold text-white uppercase">
                 Your Locker Is Empty
               </p>
-              <p className="mt-2 max-w-xs text-sm text-zinc-400">
+              <p className="mt-2 max-w-xs text-sm text-slate-300">
                 Explore pro-grade sports equipment and inspect studio photos before adding to your kit.
               </p>
               <Link
